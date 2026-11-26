@@ -4,8 +4,14 @@ from pathlib import Path
 
 from openai import AsyncOpenAI
 
+from .errors import OperationError
+
 
 async def transcribe(bot, file, settings):
+    if not settings.audio_transcription_enabled:
+        raise OperationError("audio_disabled")
+    if not settings.openai_api_key.get_secret_value():
+        raise OperationError("api_auth")
     if not file.file_size or file.file_size > settings.max_audio_bytes:
         raise ValueError("Аудио слишком большое или размер неизвестен; отправьте файл до 19 МБ")
     suffix = Path(getattr(file, "file_name", "") or "voice.ogg").suffix.lower()

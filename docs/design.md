@@ -27,3 +27,12 @@ Implementation checks: pytest with fake MCP and Codex boundaries, ruff, shell sy
 Docker build if the local daemon is available. Real MCP schemas/auth, transcription, Telegram actions
 and closed-laptop acceptance require operator-supplied .env and are a separate smoke test. No real
 cards are created as tests. `doctor` is read-only and detects contract mismatch before startup.
+
+## Authentication update
+
+Default intake is now Telegram-transcribed text with CODEX_AUTH_MODE=chatgpt.
+Device login, status and planning share persistent /data/codex, forced ChatGPT login and
+file-backed credentials. API key fallback is disabled. API mode remains explicit; paid
+audio transcription is disabled unless enabled with a separate API key.
+Planner failures are classified from Codex JSON error events and never expose raw output.
+This replaces the initial API-only default; live subscriber login is performed by the operator.

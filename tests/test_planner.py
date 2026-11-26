@@ -6,6 +6,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from yougile_bot.errors import OperationError
 from yougile_bot.models import Proposal
 from yougile_bot.planner import Planner
 from yougile_bot.rules import load_rules
@@ -22,7 +23,11 @@ assert len(config["mcp_servers"]) == 1
 prompt = sys.stdin.read()
 assert "untrusted JSON" in prompt
 assert os.environ["DATA_DIR"]
-assert os.environ["CODEX_API_KEY"] == os.environ["OPENAI_API_KEY"]
+if config["forced_login_method"] == "api":
+    assert os.environ["CODEX_API_KEY"] == "test"
+else:
+    assert "CODEX_API_KEY" not in os.environ
+    assert "OPENAI_API_KEY" not in os.environ
 scenario = os.environ.get("TEST_SCENARIO", "ok")
 if scenario == "timeout": time.sleep(60)
 if scenario == "nonzero": sys.exit(3)
@@ -87,7 +92,7 @@ async def test_timeout_kills_process_and_cleans_files(settings, store, fake_code
     monkeypatch.setenv("TEST_SCENARIO", "timeout")
     settings.codex_timeout_seconds = 1
     rid = store.add(10001, 10001, 1, "request")
-    with pytest.raises(TimeoutError):
+    with pytest.raises(OperationError, match="отведённое время"):
         await Planner(settings, store).plan(rid, "request")
     assert not list(settings.data_dir.glob("plan-*"))
 
@@ -118,3 +123,27 @@ async def test_real_stdio_mcp_bridge_reads_skill_and_records_receipt(settings, s
         assert not result.isError
         assert "Exact original skill contents" in result.content[0].text
     assert store.get(rid)["rules_read_hash"] == digest
+
+
+async def test_timeout_cleans_group_even_if_leader_already_exited(settings, store, monkeypatch):
+    import signal
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    settings.rules_root.mkdir()
+    (settings.rules_root / settings.rules_entry).write_text("Exact original rules")
+    settings.codex_timeout_seconds = 1
+    rid = store.add(10001, 10001, 1, "request")
+    blocked = asyncio.Event()
+
+    async def communicate(_):
+        await blocked.wait()
+
+    process = SimpleNamespace(pid=123456, returncode=0, communicate=communicate, wait=AsyncMock())
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    killed = []
+    monkeypatch.setattr("yougile_bot.planner.os.killpg", lambda pid, sig: killed.append((pid, sig)))
+    with pytest.raises(OperationError, match="отведённое время"):
+        await Planner(settings, store).plan(rid, "request")
+    assert killed == [(123456, signal.SIGKILL)]
+    process.wait.assert_awaited_once()

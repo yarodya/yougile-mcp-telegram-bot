@@ -7,6 +7,8 @@ import time
 import httpx
 from jsonschema.exceptions import ValidationError as SchemaError
 
+from . import codex_auth
+from .errors import OperationError
 from .rules import load_rules
 from .settings import Settings
 from .yougile import ContractError, connection
@@ -63,6 +65,10 @@ async def doctor(settings):
             await api.task(tasks[0]["id"])
         progress(f"MCP read OK: {len(tasks)} Inbox tasks. No writes performed.")
         progress("Write payloads passed schema validation; live writes were NOT tested.")
+        try:
+            progress(await codex_auth.status(settings))
+        except OperationError as error:
+            progress(str(error))
 
 
 def error_leaves(error):
@@ -82,7 +88,7 @@ def diagnosis(error):
             parts.append(f"MCP HTTP {status}.{suffix}")
         elif isinstance(item, httpx.RequestError):
             parts.append("MCP network error: " + type(item).__name__)
-        elif isinstance(item, ContractError):
+        elif isinstance(item, (ContractError, OperationError)):
             parts.append(str(item))
         elif isinstance(item, SchemaError):
             path = ".".join(str(x) for x in item.absolute_path) or "<root>"
@@ -100,14 +106,23 @@ def diagnosis(error):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", nargs="?", choices=["run", "doctor", "healthcheck"], default="run")
+    parser.add_argument(
+        "command",
+        nargs="?",
+        choices=["run", "doctor", "healthcheck", "codex-login", "codex-status"],
+        default="run",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     for name in ("httpx", "httpcore", "openai", "aiogram"):
         logging.getLogger(name).setLevel(logging.CRITICAL)
     try:
         settings = Settings()
-        if args.command == "healthcheck":
+        if args.command == "codex-login":
+            codex_auth.login(settings)
+        elif args.command == "codex-status":
+            progress(asyncio.run(codex_auth.status(settings)))
+        elif args.command == "healthcheck":
             stamp = float((settings.data_dir / "heartbeat").read_text())
             if time.time() - stamp > 45:
                 raise ValueError("Stale heartbeat")

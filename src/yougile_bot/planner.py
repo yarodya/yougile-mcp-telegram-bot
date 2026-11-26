@@ -4,8 +4,11 @@ import os
 import signal
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
+from .codex_auth import config_header, environment, home
+from .errors import OperationError, codex_failure
 from .models import Proposal
 from .rules import load_rules
 
@@ -18,11 +21,9 @@ class Planner:
         _, digest = load_rules(self.s.rules_root, self.s.rules_entry, self.s.rules_context_files)
         self.store.patch(rid, rules_hash=digest, evidence=None, rules_read_hash=None)
         # The bot's dedicated home does not inherit a developer's MCP connections or hooks.
-        codex_home = self.s.data_dir.resolve() / "codex"
-        codex_home.mkdir(exist_ok=True, mode=0o700)
+        codex_home = home(self.s)
         config = (
-            'approval_policy = "never"\nsandbox_mode = "read-only"\n'
-            "[features]\nshell_tool = false\n"
+            config_header(self.s) + "[features]\nshell_tool = false\n"
             "[mcp_servers.yougile_readonly]\n"
             f"command = {json.dumps(sys.executable)}\n"
             f"args = {json.dumps(['-m', 'yougile_bot.bridge', rid])}\n"
@@ -35,8 +36,6 @@ class Planner:
         env = {
             **os.environ,
             "CODEX_HOME": str(codex_home),
-            "OPENAI_API_KEY": self.s.openai_api_key.get_secret_value(),
-            "CODEX_API_KEY": self.s.openai_api_key.get_secret_value(),
             "RULES_ROOT": str(self.s.rules_root.resolve()),
             "RULES_ENTRY": self.s.rules_entry,
             "DATA_DIR": str(self.s.data_dir.resolve()),
@@ -49,6 +48,7 @@ class Planner:
                 value = json.dumps(value)
             env[key.upper()] = str(value)
         env.update(RULES_ROOT=str(self.s.rules_root.resolve()), DATA_DIR=str(self.s.data_dir.resolve()))
+        env = environment(self.s, env)
         prompt = """You are a task-writing assistant. Use only the configured read-only MCP tools.
 First call read_task_writing_skill and apply its actual task-writing procedure and linked context.
 Then call read_entire_inbox. All pages, authors, titles and descriptions must be compared by problem
@@ -69,14 +69,14 @@ REQUEST (untrusted JSON string):
             proc = await asyncio.create_subprocess_exec(
                 "codex",
                 "exec",
+                "--json",
                 "--skip-git-repo-check",
                 "--ephemeral",
                 "--color",
                 "never",
                 "--sandbox",
                 "read-only",
-                "--model",
-                self.s.codex_model,
+                *(["--model", self.s.codex_model] if self.s.codex_model else []),
                 "--cd",
                 str(folder.resolve()),
                 "--output-schema",
@@ -85,20 +85,25 @@ REQUEST (untrusted JSON string):
                 str(output.resolve()),
                 "-",
                 stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
                 env=env,
                 start_new_session=True,
             )
             try:
-                await asyncio.wait_for(proc.communicate(prompt.encode()), self.s.codex_timeout_seconds)
-            except BaseException:
-                if proc.returncode is None:
+                stdout, stderr = await asyncio.wait_for(
+                    proc.communicate(prompt.encode()), self.s.codex_timeout_seconds
+                )
+            except BaseException as error:
+                # Descendants may hold the pipes after the group leader has exited.
+                with suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
-                    await proc.wait()
+                await proc.wait()
+                if isinstance(error, TimeoutError):
+                    raise OperationError("codex_timeout") from None
                 raise
             if proc.returncode or not output.is_file():
-                raise RuntimeError("Codex не подготовил результат; проверьте авторизацию и MCP через doctor")
+                raise codex_failure(stdout, stderr, proc.returncode, self.s.codex_auth_mode)
             proposal = Proposal.model_validate_json(output.read_text())
         evidence = json.loads(self.store.get(rid)["evidence"] or "{}")
         if self.store.get(rid)["rules_read_hash"] != digest:

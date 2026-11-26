@@ -8,7 +8,9 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from . import codex_auth
 from .audio import transcribe
+from .errors import OperationError, api_failure
 from .planner import Planner
 from .service import Service
 from .store import Store
@@ -69,10 +71,14 @@ async def run(settings):
         if not authorized(message, settings):
             await message.answer("Доступ не разрешён. Обратитесь к администратору.")
             return
+        inputs = (
+            "Пришлите текст, голосовое или аудиофайл. "
+            if settings.audio_transcription_enabled
+            else "Пришлите текст. Голосовое можно распознать в Telegram и прислать расшифровку. "
+        )
         await message.answer(
-            "Пришлите текст, голосовое или аудиофайл. Я проверю Inbox и связанные задачи, "
-            "предложу новую карточку или комментарий. Запишу только после вашей кнопки. "
-            "Одна мысль — одно сообщение. /status — последние обращения."
+            inputs + "Я проверю Inbox и связанные задачи, предложу новую карточку или комментарий. "
+            "Запишу только после вашей кнопки. Одна мысль — одно сообщение. /status — последние обращения."
         )
 
     @router.message(Command("status"))
@@ -93,9 +99,16 @@ async def run(settings):
         try:
             async with connection(settings) as api:
                 count = len(api.tools)
-            await message.answer(f"Бот работает. MCP подключён, доступно инструментов: {count}.")
         except Exception:
             await message.answer("Бот работает, MCP недоступен. Проверьте токен и doctor.")
+            return
+        try:
+            auth = await codex_auth.status(settings)
+        except OperationError as error:
+            auth = str(error)
+        except Exception:
+            auth = "Не удалось проверить Codex. Выполните codex-status в контейнере."
+        await message.answer(f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}")
 
     @router.message(F.text | F.voice | F.audio | F.document)
     async def intake(message):
@@ -127,10 +140,18 @@ async def run(settings):
             store.patch(rid, status="queued")
             wake.set()
         except Exception as exc:
-            log.warning("Audio intake failed for %s (%s)", rid, type(exc).__name__)
+            failure = api_failure(exc)
+            log.warning(
+                "Audio intake failed for %s (%s) code=%s",
+                rid,
+                type(exc).__name__,
+                failure.code if failure else "audio_failed",
+            )
             error = (
                 "Не удалось обработать аудио. Отправьте поддерживаемый файл до 19 МБ или напишите текстом."
             )
+            if failure:
+                error = str(failure)
             store.patch(rid, status="failed", error=error)
             await message.answer(error)
 
@@ -204,8 +225,16 @@ async def run(settings):
                                 )
                             await send_long(bot, row["chat_id"], text, reply_markup=keyboard)
                     except Exception as exc:
-                        log.warning("Planning failed for %s (%s)", row["id"], type(exc).__name__)
+                        log.warning(
+                            "Planning failed for %s (%s) code=%s exit=%s",
+                            row["id"],
+                            type(exc).__name__,
+                            exc.code if isinstance(exc, OperationError) else "planning_failed",
+                            exc.exit_code if isinstance(exc, OperationError) else None,
+                        )
                         error = "Не удалось завершить проверку Inbox и правил. Ничего не записано. Проверьте /health и doctor."
+                        if isinstance(exc, OperationError):
+                            error = str(exc) + " Ничего не записано."
                         store.patch(row["id"], status="failed", error=error)
                         with contextlib.suppress(Exception):
                             await bot.send_message(row["chat_id"], error)

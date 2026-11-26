@@ -27,5 +27,8 @@ No OAuth credentials were copied into the bot. Production still uses its separat
 YOUGILE_MCP_TOKEN. The app-server protocol was used only as a local authenticated test client;
 it is not a new runtime dependency of the Telegram bot.
 
-Codex exec receives the configured OpenAI key as CODEX_API_KEY for noninteractive API
-authentication. No developer ChatGPT login is required or copied into the container.
+Codex has explicit chatgpt and api_key modes. In chatgpt mode, API credential variables
+are removed and forced_login_method=chatgpt is set. In api_key mode, the configured
+OpenAI key is passed as CODEX_API_KEY. Device login, status and planning share the same
+/data/codex volume directory, with file-based credential storage. No developer account
+credentials are copied into the container. Audio API transcription is disabled by default.

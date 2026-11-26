@@ -22,6 +22,7 @@ assert len(config["mcp_servers"]) == 1
 prompt = sys.stdin.read()
 assert "untrusted JSON" in prompt
 assert os.environ["DATA_DIR"]
+assert os.environ["CODEX_API_KEY"] == os.environ["OPENAI_API_KEY"]
 scenario = os.environ.get("TEST_SCENARIO", "ok")
 if scenario == "timeout": time.sleep(60)
 if scenario == "nonzero": sys.exit(3)

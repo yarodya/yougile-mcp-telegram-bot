@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import logging
 import time
 
@@ -192,8 +193,14 @@ async def run(settings):
                                 proposal, row["id"], store.get(row["id"])["proposal_token"]
                             )
                             if proposal.candidates:
+                                evidence = json.loads(store.get(row["id"])["evidence"])
+                                keys = {
+                                    t["id"]: t.get("task_key")
+                                    for t in evidence["tasks"] + evidence["related"]
+                                }
                                 text += "\n" + "\n".join(
-                                    service.task_url(c.task_id) for c in proposal.candidates
+                                    service.task_url(c.task_id, keys.get(c.task_id))
+                                    for c in proposal.candidates
                                 )
                             await send_long(bot, row["chat_id"], text, reply_markup=keyboard)
                     except Exception as exc:

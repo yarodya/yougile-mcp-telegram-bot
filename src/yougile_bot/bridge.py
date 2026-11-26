@@ -47,9 +47,17 @@ def run(request_id):
             raw = task["raw"]
             for value in re.findall(r'https://(?:ru\.)?yougile\.com/[^\s<>"\)]+', task["description"]):
                 linked.update(re.findall(r"[A-Za-z0-9_-]+", value.split("#")[-1]))
-            for key in ("relatedTaskIds", "linkedTaskIds", "parentId", "subtaskIds"):
+            for key in (
+                "relatedTaskIds",
+                "linkedTaskIds",
+                "parentId",
+                "subtaskIds",
+                "parentTaskIds",
+                "subtasks",
+            ):
                 value = raw.get(key, [])
-                linked.update(value if isinstance(value, list) else [value])
+                values = value if isinstance(value, list) else [value]
+                linked.update(item.get("id") if isinstance(item, dict) else item for item in values)
         if task_id not in linked:
             raise ValueError("Task is not explicitly related to a task already read")
         async with connection(s) as api:

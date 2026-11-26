@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,22 +14,22 @@ class Settings(BaseSettings):
     codex_model: str = "gpt-5.4"
     yougile_mcp_url: str = "https://ru.yougile.com/data/ai/mcp"
     yougile_mcp_token: SecretStr
-    yougile_company_id: str
-    yougile_project_id: str
-    yougile_inbox_id: str
+    yougile_company_id: str = ""
+    yougile_project_id: str = ""
+    yougile_inbox_id: str = ""
     yougile_team_url: str
     mcp_search_tool: str = "search_tasks"
-    mcp_get_tool: str = "get_task"
-    mcp_create_tool: str = "create_task"
-    mcp_comment_tool: str = "send_task_message"
+    mcp_get_tool: str = "get_task_data"
+    mcp_create_tool: str = "manage_tasks"
+    mcp_comment_tool: str = "send_chat_message"
     mcp_search_column_field: str = "columnId"
     mcp_search_project_field: str = "projectId"
-    mcp_search_company_field: str = "companyId"
+    mcp_search_company_field: str = ""
     mcp_get_id_field: str = "id"
     mcp_create_column_field: str = "columnId"
     mcp_create_title_field: str = "title"
     mcp_create_description_field: str = "description"
-    mcp_comment_id_field: str = "taskId"
+    mcp_comment_id_field: str = "chatId"
     mcp_comment_text_field: str = "text"
     mcp_search_extra: dict = {}
     mcp_get_extra: dict = {}
@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     rules_entry: str = "task-writing.md"
     rules_context_files: str = ""
     data_dir: Path = Path("data")
+    mcp_timeout_seconds: float = Field(default=30, gt=0, le=300)
     codex_timeout_seconds: int = 300
     max_audio_bytes: int = 19_000_000
     max_pending_requests: int = 50
@@ -62,12 +63,12 @@ class Settings(BaseSettings):
             *(int(x.strip()) for x in self.allowed_telegram_ids.split(",") if x.strip()),
         }
 
-    def ensure_configured(self):
+    def ensure_configured(self, *, require_target=True):
         required = [self.telegram_bot_token, self.openai_api_key, self.yougile_mcp_token]
         if any(not x.get_secret_value() for x in required):
             raise ValueError("Fill Telegram, OpenAI and MCP tokens in .env")
-        if not all([self.yougile_company_id, self.yougile_project_id, self.yougile_inbox_id]):
-            raise ValueError("Fill YouGile company, project and Inbox IDs")
+        if require_target and not all([self.yougile_project_id, self.yougile_inbox_id]):
+            raise ValueError("Fill YOUGILE_PROJECT_ID and YOUGILE_INBOX_ID")
         if not self.allowed_ids:
             raise ValueError("At least one Telegram ID is required")
         self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

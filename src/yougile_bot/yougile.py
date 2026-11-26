@@ -1,5 +1,6 @@
-"""Only the official remote MCP protocol is used here; no REST API fallback."""
+"""Official remote MCP contracts; no REST API fallback."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -17,7 +18,9 @@ class ContractError(RuntimeError):
 
 
 def checked_payload(payload):
-    if isinstance(payload, dict) and (payload.get("error") or payload.get("success") is False):
+    if isinstance(payload, dict) and (
+        payload.get("error") or payload.get("errors") or payload.get("success") is False
+    ):
         raise ContractError("MCP reported an unsuccessful operation")
     return payload
 
@@ -27,20 +30,21 @@ def unpack(result):
         raise ContractError("MCP returned an error; operation was not confirmed")
     if result.structuredContent is not None:
         return checked_payload(result.structuredContent)
-    parts = [p.text for p in result.content if p.type == "text"]
-    for text in parts:
-        try:
-            return checked_payload(json.loads(text))
-        except ValueError:
-            pass
-    raise ContractError("MCP response is not structured JSON; inspect with doctor and adapt the contract")
+    for part in result.content:
+        if part.type == "text":
+            try:
+                return checked_payload(json.loads(part.text))
+            except ValueError:
+                continue
+    raise ContractError("MCP response is not structured JSON")
 
 
 def task_record(raw):
     if not isinstance(raw, dict):
         raise ContractError("Invalid task record")
     return {
-        "id": str(raw.get("id") or raw.get("taskId") or raw.get("task_id") or ""),
+        "id": str(raw.get("id") or raw.get("task_id") or ""),
+        "task_key": raw.get("taskId") or "",
         "title": raw.get("title") or raw.get("name") or "",
         "description": raw.get("description") or "",
         "column_id": str(raw.get("columnId") or raw.get("column_id") or ""),
@@ -50,7 +54,6 @@ def task_record(raw):
 
 
 def page_data(raw):
-    """Recognize explicit pagination only; ambiguous responses fail closed."""
     if not isinstance(raw, dict):
         raise ContractError("Expected an object with task list and pagination metadata")
     if isinstance(raw.get("result"), dict):
@@ -62,22 +65,33 @@ def page_data(raw):
         return page_data(raw["data"])
     if records is None:
         raise ContractError("Cannot identify task list in MCP search result")
-    cursor = raw.get("nextCursor", raw.get("next_cursor"))
-    if "nextCursor" in raw or "next_cursor" in raw:
-        return records, cursor
+    for name in ("nextCursor", "next_cursor"):
+        if name in raw:
+            return records, raw[name]
     paging = raw.get("paging", raw.get("pagination", {}))
     if isinstance(paging, dict):
         if "nextCursor" in paging:
             return records, paging["nextCursor"]
-        if "next" in paging and paging["next"] is False:
-            return records, None
-        if "hasMore" in paging and paging["hasMore"] is False:
+        if paging.get("next") is False or paging.get("hasMore") is False:
             return records, None
     if raw.get("hasMore") is False or raw.get("has_more") is False:
         return records, None
     if isinstance(raw.get("total"), int) and raw["total"] <= len(records):
         return records, None
     raise ContractError("Search completeness cannot be verified: no supported pagination metadata")
+
+
+def fill_nullable(schema, arguments):
+    """Official strict tools require unused nullable fields to be explicitly null."""
+    args = dict(arguments)
+    for key in schema.get("required", []):
+        prop = schema.get("properties", {}).get(key, {})
+        types = prop.get("type", [])
+        if key not in args and (types == "null" or isinstance(types, list) and "null" in types):
+            # Some upstream schemas list null in type but omit it from enum.
+            if "enum" not in prop or None in prop["enum"]:
+                args[key] = None
+    return args
 
 
 class Yougile:
@@ -87,44 +101,92 @@ class Yougile:
         self.tools = {}
 
     async def discover(self):
-        cursor = None
-        while True:
-            result = await self.session.list_tools(cursor=cursor)
+        cursor, seen = None, set()
+        for _ in range(100):
+            result = await asyncio.wait_for(
+                self.session.list_tools(cursor=cursor), self.s.mcp_timeout_seconds
+            )
             self.tools.update({t.name: t for t in result.tools})
             cursor = result.nextCursor
             if not cursor:
-                break
+                return
+            if cursor in seen:
+                raise ContractError("Repeated tools/list cursor")
+            seen.add(cursor)
+        raise ContractError("MCP tool discovery exceeded 100 pages")
+
+    def tool_name(self, operation):
+        requested = getattr(self.s, f"mcp_{operation}_tool")
+        aliases = {
+            "get_task": "get_task_data",
+            "create_task": "manage_tasks",
+            "send_task_message": "send_chat_message",
+        }
+        if requested not in self.tools and requested in aliases and aliases[requested] in self.tools:
+            return aliases[requested]
+        if requested not in self.tools:
+            raise ContractError(
+                f"MCP tool {requested!r} not found; available: {', '.join(sorted(self.tools))}"
+            )
+        return requested
+
+    def arguments(self, name, args):
+        if name not in self.tools:
+            raise ContractError(f"MCP tool {name!r} not found")
+        args = fill_nullable(self.tools[name].inputSchema, args)
+        validate(args, self.tools[name].inputSchema)
+        return args
 
     async def call(self, name, args):
-        if name not in self.tools:
-            raise ContractError(f"MCP tool {name!r} not found; run doctor and configure MCP_* bindings")
-        validate(args, self.tools[name].inputSchema)
-        return unpack(await self.session.call_tool(name, args, read_timeout_seconds=timedelta(seconds=90)))
+        args = self.arguments(name, args)
+        result = await asyncio.wait_for(
+            self.session.call_tool(
+                name, args, read_timeout_seconds=timedelta(seconds=self.s.mcp_timeout_seconds)
+            ),
+            self.s.mcp_timeout_seconds,
+        )
+        return unpack(result)
 
     def search_args(self, cursor=None):
-        s = self.s
-        args = dict(s.mcp_search_extra)
-        for field, value in [
-            (s.mcp_search_column_field, s.yougile_inbox_id),
-            (s.mcp_search_project_field, s.yougile_project_id),
-            (s.mcp_search_company_field, s.yougile_company_id),
-        ]:
-            if field:
-                schema = self.tools[s.mcp_search_tool].inputSchema.get("properties", {}).get(field, {})
-                args[field] = [value] if schema.get("type") == "array" else value
-        if any("assign" in k.lower() or "author" in k.lower() for k in args):
-            raise ContractError("Inbox search must include all participants")
-        properties = self.tools[s.mcp_search_tool].inputSchema.get("properties", {})
-        if "cursor" in properties:
-            args["cursor"] = cursor
-        elif cursor:
-            raise ContractError("Server pagination requires an unsupported cursor field")
-        return args
+        name = self.tool_name("search")
+        args = dict(self.s.mcp_search_extra)
+        # A null assignedUserIds field is required by the official schema, not an author filter.
+        for key, value in args.items():
+            if value is not None and ("assign" in key.lower() or "author" in key.lower()):
+                raise ContractError("Inbox search must include all participants")
+        if name == "search_tasks":
+            for key in (
+                "titleContains",
+                "stickerId",
+                "stickerState",
+                "deadlineFrom",
+                "deadlineTo",
+                "createdFrom",
+                "createdTo",
+                "complete",
+            ):
+                if args.get(key) is not None:
+                    raise ContractError(
+                        "Inbox search must not omit potential duplicates through extra filters"
+                    )
+            if args.get("boardId") is not None or args.get("archived") not in (None, False):
+                raise ContractError("Inbox search must not be narrowed to another board or archived tasks")
+            args.update(projectId=self.s.yougile_project_id, columnId=self.s.yougile_inbox_id, cursor=cursor)
+            args["archived"] = False
+        else:
+            args.update(
+                {
+                    self.s.mcp_search_project_field: self.s.yougile_project_id,
+                    self.s.mcp_search_column_field: self.s.yougile_inbox_id,
+                    "cursor": cursor,
+                }
+            )
+        return fill_nullable(self.tools[name].inputSchema, args)
 
     async def inbox(self):
         tasks, cursor, seen = [], None, set()
         for _ in range(100):
-            raw = await self.call(self.s.mcp_search_tool, self.search_args(cursor))
+            raw = await self.call(self.tool_name("search"), self.search_args(cursor))
             records, cursor = page_data(raw)
             for record in records:
                 task = task_record(record)
@@ -145,27 +207,30 @@ class Yougile:
             seen.add(token)
         raise ContractError("Inbox exceeds 100 pages; refusing an incomplete duplicate search")
 
+    def get_args(self, task_id):
+        name = self.tool_name("get")
+        args = {**self.s.mcp_get_extra, "id" if name == "get_task_data" else self.s.mcp_get_id_field: task_id}
+        return fill_nullable(self.tools[name].inputSchema, args)
+
     async def task(self, task_id):
-        raw = await self.call(
-            self.s.mcp_get_tool,
-            {
-                **self.s.mcp_get_extra,
-                self.s.mcp_get_id_field: task_id,
-            },
-        )
+        raw = await self.call(self.tool_name("get"), self.get_args(task_id))
         if isinstance(raw, dict):
-            for key in ("task", "data", "result"):
+            for key in ("taskFullInfo", "task", "data", "result"):
                 if isinstance(raw.get(key), dict):
                     raw = raw[key]
                     break
         task = task_record(raw)
         if not isinstance(raw.get("description"), str) or not task["title"]:
             raise ContractError("Full task description is missing")
-        if task["id"] != task_id:
+        if task_id not in (task["id"], task["task_key"]):
             raise ContractError("Requested task identity was not confirmed")
         return task
 
     def comment_args(self, task_id, text):
+        name = self.tool_name("comment")
+        if name == "send_chat_message":
+            # Never attach files, mention users or inject alternative HTML during confirmation.
+            return {"chatId": task_id, "text": text, "textHtml": None, "attachmentUrls": None}
         return {
             **self.s.mcp_comment_extra,
             self.s.mcp_comment_id_field: task_id,
@@ -173,6 +238,18 @@ class Yougile:
         }
 
     def create_args(self, title, description):
+        if self.tool_name("create") == "manage_tasks":
+            task = {
+                **self.s.mcp_create_extra,
+                "id": None,
+                "title": title,
+                "columnId": self.s.yougile_inbox_id,
+                "description": description,
+                "color": "primary",
+                "complete": None,
+                "archived": None,
+            }
+            return {"tasks": [task]}
         return {
             **self.s.mcp_create_extra,
             self.s.mcp_create_column_field: self.s.yougile_inbox_id,
@@ -181,10 +258,28 @@ class Yougile:
         }
 
     async def comment(self, task_id, text):
-        return await self.call(self.s.mcp_comment_tool, self.comment_args(task_id, text))
+        raw = await self.call(self.tool_name("comment"), self.comment_args(task_id, text))
+        if not isinstance(raw, dict) or not raw.get("messageId"):
+            raise ContractError("MCP did not confirm the created comment messageId")
+        return raw
 
     async def create(self, title, description):
-        raw = await self.call(self.s.mcp_create_tool, self.create_args(title, description))
+        name = self.tool_name("create")
+        raw = await self.call(name, self.create_args(title, description))
+        if name == "manage_tasks":
+            ids = raw.get("createdTasks", []) if isinstance(raw, dict) else []
+            if (
+                not isinstance(ids, list)
+                or len(ids) != 1
+                or not isinstance(ids[0], str)
+                or not ids[0]
+                or raw.get("updatedTasks")
+            ):
+                raise ContractError("MCP did not confirm exactly one newly created task")
+            created = await self.task(ids[0])
+            if created["column_id"] != self.s.yougile_inbox_id:
+                raise ContractError("Created task is outside the configured Inbox")
+            return created
         if isinstance(raw, dict) and isinstance(raw.get("task"), dict):
             raw = raw["task"]
         task = task_record(raw)
@@ -194,15 +289,21 @@ class Yougile:
 
 
 @asynccontextmanager
-async def connection(settings):
+async def connection(settings, progress=None):
+    report = progress or (lambda _: None)
+    report("MCP: connecting and initializing…")
     async with httpx.AsyncClient(
         headers={"Authorization": f"Bearer {settings.yougile_mcp_token.get_secret_value()}"},
-        timeout=httpx.Timeout(90),
+        timeout=httpx.Timeout(settings.mcp_timeout_seconds, connect=10),
         follow_redirects=False,
     ) as client:
         async with streamable_http_client(settings.yougile_mcp_url, http_client=client) as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
+            async with ClientSession(
+                read, write, read_timeout_seconds=timedelta(seconds=settings.mcp_timeout_seconds)
+            ) as session:
+                await asyncio.wait_for(session.initialize(), settings.mcp_timeout_seconds)
+                report("MCP: initialized; reading tools/list…")
                 api = Yougile(settings, session)
                 await api.discover()
+                report(f"MCP: connected; {len(api.tools)} tools available")
                 yield api

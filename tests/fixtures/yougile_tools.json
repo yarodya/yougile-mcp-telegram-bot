@@ -1,0 +1,326 @@
+{
+  "search_tasks": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "projectId",
+      "boardId",
+      "columnId",
+      "assignedUserIds",
+      "stickerId",
+      "stickerState",
+      "deadlineFrom",
+      "deadlineTo",
+      "createdFrom",
+      "createdTo",
+      "complete",
+      "archived",
+      "titleContains",
+      "sortBy",
+      "sortOrder",
+      "cursor"
+    ],
+    "properties": {
+      "projectId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "технический id или короткий префикс проекта (например DEV; пробелы по краям игнорируются, регистр не важен): только задачи этого проекта. Если не нужен — null."
+      },
+      "boardId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "UUID доски: только задачи этой доски. Если не нужен — null."
+      },
+      "columnId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "UUID колонки: только задачи этой колонки. Если не нужен — null."
+      },
+      "assignedUserIds": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "description": "id пользователей: задачи, где исполнитель хотя бы один из них. Если не нужен — null."
+      },
+      "stickerId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "UUID стикера: только задачи, у которых он установлен. Если не нужен — null."
+      },
+      "stickerState": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "название состояния стикера (регистр не важен) или его id; действует вместе с stickerId. Если не нужен — null."
+      },
+      "deadlineFrom": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "нижняя граница дедлайна: unix timestamp в мс или ISO-дата. Если не нужен — null."
+      },
+      "deadlineTo": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "верхняя граница дедлайна: unix timestamp в мс или ISO-дата. Если не нужен — null."
+      },
+      "createdFrom": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "нижняя граница даты создания: unix timestamp в мс или ISO-дата. Если не нужен — null."
+      },
+      "createdTo": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "верхняя граница даты создания: unix timestamp в мс или ISO-дата. Если не нужен — null."
+      },
+      "complete": {
+        "type": [
+          "boolean",
+          "null"
+        ],
+        "description": "true — только завершённые, false — только незавершённые. Если не нужен — null."
+      },
+      "archived": {
+        "type": [
+          "boolean",
+          "null"
+        ],
+        "description": "true — только архивные, false — только неархивные. Если не нужен — null."
+      },
+      "titleContains": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "подстрока названия задачи (регистр не важен). Если не нужен — null."
+      },
+      "sortBy": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "поле сортировки: createdAt (по умолчанию), deadline или title. Если не нужен — null."
+      },
+      "sortOrder": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "направление: asc или desc (по умолчанию desc, новые первыми). Если не нужен — null."
+      },
+      "cursor": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "cursor из предыдущего ответа (nextCursor). Для первой страницы передай null."
+      }
+    }
+  },
+  "get_task_data": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "cursor"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "UUID, человекочитаемый id задачи (DEV-484, #QERR-12, TK1234), короткий id из #chat: (12 hex-символов) или полная ссылка на задачу текущей компании (/team/<компания>/#chat:<короткий id> или #DEV-484). Пробелы по краям игнорируются, регистр id не важен. Для изменения используй полный id из ответа get_task_data"
+      },
+      "cursor": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "опционально: cursor из предыдущего ответа (nextCursor) для следующей (более старой) страницы сообщений"
+      }
+    }
+  },
+  "manage_tasks": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "tasks"
+    ],
+    "properties": {
+      "tasks": {
+        "type": "array",
+        "maxItems": 100,
+        "description": "задачи, не более 100 за вызов",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "id задачи или null"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "название"
+            },
+            "columnId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "id колонки"
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "описание"
+            },
+            "color": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "primary",
+                "gray",
+                "red",
+                "pink",
+                "yellow",
+                "green",
+                "turquoise",
+                "blue",
+                "violet"
+              ],
+              "description": "цвет"
+            },
+            "complete": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "выполнена"
+            },
+            "archived": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "в архиве"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "columnId",
+            "description",
+            "color",
+            "complete",
+            "archived"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "send_chat_message": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "chatId",
+      "text",
+      "textHtml",
+      "attachmentUrls"
+    ],
+    "properties": {
+      "chatId": {
+        "type": "string",
+        "description": "UUID задачи или группового чата"
+      },
+      "text": {
+        "type": "string",
+        "description": "Текст без разметки: версия для уведомлений и клиентов без HTML. Может быть пустым только при наличии attachmentUrls. HTML и Markdown здесь не форматируются. Упоминания — [!mention:UUID!] (id из list_users)."
+      },
+      "textHtml": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Необязательная HTML-версия того же текста: p, strong, em, ul/ol/li, a href и другая разрешённая разметка. Проходит санитизацию. Те же [!mention:UUID!], что в text; уведомления определяет text. Пропуск, null, пустая строка или HTML без текста после санитизации — использовать text."
+      },
+      "attachmentUrls": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "description": "До 10 файлов: downloadUrl YouGile; внешний http(s) до 20 МБ; новый inline data:<mime>;name=<имя>;base64,<данные> (всего до 512 КБ). Без файлов — null. Не resourceUri, /root/#file: или голый base64."
+      }
+    }
+  },
+  "get_project_tree": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "cursor",
+      "projectState"
+    ],
+    "properties": {
+      "id": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "опционально: технический id или короткий префикс проекта (например DEV; пробелы по краям игнорируются, регистр не важен); null или пустая строка — все проекты"
+      },
+      "cursor": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "cursor из предыдущего ответа (nextCursor); первая страница — null"
+      },
+      "projectState": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "опционально: active — активные проекты, archived — архивные, all — все; null — active",
+        "enum": [
+          "active",
+          "archived",
+          "all",
+          null
+        ]
+      }
+    }
+  }
+}

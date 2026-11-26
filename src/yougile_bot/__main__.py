@@ -1,75 +1,125 @@
 import argparse
 import asyncio
-import json
 import logging
 import sys
 import time
 
-from jsonschema import validate
+import httpx
+from jsonschema.exceptions import ValidationError as SchemaError
 
 from .rules import load_rules
 from .settings import Settings
-from .yougile import connection
+from .yougile import ContractError, connection
+
+
+def progress(message):
+    print(message, flush=True)
 
 
 async def doctor(settings):
-    settings.ensure_configured()
+    settings.ensure_configured(require_target=False)
     _, digest = load_rules(settings.rules_root, settings.rules_entry, settings.rules_context_files)
-    print("Rules SHA256:", digest)
-    async with connection(settings) as api:
-        names = [
-            settings.mcp_search_tool,
-            settings.mcp_get_tool,
-            settings.mcp_create_tool,
-            settings.mcp_comment_tool,
-        ]
-        for name in names:
-            if name not in api.tools:
-                print("Missing tool:", name)
-                print("Available tools:", ", ".join(sorted(api.tools)))
-                raise SystemExit(1)
-            print(name, json.dumps(api.tools[name].inputSchema, ensure_ascii=False))
-        # Only schema validation, never test writes.
-        validate(api.search_args(), api.tools[settings.mcp_search_tool].inputSchema)
-        validate(
-            {**settings.mcp_get_extra, settings.mcp_get_id_field: "example-task-id"},
-            api.tools[settings.mcp_get_tool].inputSchema,
-        )
-        validate(
-            api.create_args("Example title", "Example description"),
-            api.tools[settings.mcp_create_tool].inputSchema,
-        )
-        validate(
-            api.comment_args("example-task-id", "Example comment"),
-            api.tools[settings.mcp_comment_tool].inputSchema,
-        )
+    progress(f"Rules SHA256: {digest}")
+    async with connection(settings, progress=progress) as api:
+        names = {operation: api.tool_name(operation) for operation in ("search", "get", "create", "comment")}
+        for operation, name in names.items():
+            progress(f"MCP {operation}: {name}")
+        if not settings.yougile_project_id or not settings.yougile_inbox_id:
+            progress("Project/Inbox IDs are missing. Reading project tree (no writes)…")
+            cursor, seen = None, set()
+            for _ in range(100):
+                tree = await api.call(
+                    "get_project_tree",
+                    {"id": settings.yougile_project_id or None, "cursor": cursor, "projectState": "active"},
+                )
+                for project in tree.get("projects", []):
+                    progress(f"Project: {project['title']}  YOUGILE_PROJECT_ID={project['id']}")
+                    for board in project.get("boards", []):
+                        for column in board.get("columns", []):
+                            progress(
+                                f"  {board['title']} / {column['title']}  YOUGILE_INBOX_ID={column['id']}"
+                            )
+                if "nextCursor" not in tree:
+                    raise ContractError("Project tree pagination metadata is missing")
+                cursor = tree["nextCursor"]
+                if not cursor:
+                    progress("Set project/Inbox IDs in .env and rerun doctor. No writes performed.")
+                    return
+                if cursor in seen:
+                    raise ContractError("Repeated project tree cursor")
+                seen.add(cursor)
+            raise ContractError("Project tree exceeded 100 pages")
+        for operation, arguments in (
+            ("search", api.search_args()),
+            ("get", api.get_args("example-task-id")),
+            ("create", api.create_args("Example title", "Example description")),
+            ("comment", api.comment_args("example-task-id", "Example comment")),
+        ):
+            api.arguments(names[operation], arguments)
+        progress("MCP: schemas validated; reading all Inbox pages…")
         tasks = await api.inbox()
-        print(f"MCP read OK: {len(tasks)} Inbox tasks. No writes performed.")
+        if tasks:
+            progress("MCP: checking get_task_data on one Inbox task…")
+            await api.task(tasks[0]["id"])
+        progress(f"MCP read OK: {len(tasks)} Inbox tasks. No writes performed.")
+        progress("Write payloads passed schema validation; live writes were NOT tested.")
+
+
+def error_leaves(error):
+    if isinstance(error, BaseExceptionGroup):
+        return [item for child in error.exceptions for item in error_leaves(child)]
+    return [error]
+
+
+def diagnosis(error):
+    parts = []
+    for item in error_leaves(error):
+        if isinstance(item, (TimeoutError, httpx.TimeoutException)):
+            parts.append("MCP timeout: check VPS/Docker connectivity, endpoint and proxy settings.")
+        elif isinstance(item, httpx.HTTPStatusError):
+            status = item.response.status_code
+            suffix = " Check YOUGILE_MCP_TOKEN and connection permissions." if status in (401, 403) else ""
+            parts.append(f"MCP HTTP {status}.{suffix}")
+        elif isinstance(item, httpx.RequestError):
+            parts.append("MCP network error: " + type(item).__name__)
+        elif isinstance(item, ContractError):
+            parts.append(str(item))
+        elif isinstance(item, SchemaError):
+            path = ".".join(str(x) for x in item.absolute_path) or "<root>"
+            parts.append(f"MCP schema mismatch at {path}; review MCP_* settings (no secret values printed).")
+        elif type(item) is ValueError:
+            parts.append(str(item))
+        elif isinstance(item, OSError):
+            parts.append(
+                "Local files unavailable: " + type(item).__name__ + "; check rules mount permissions."
+            )
+        else:
+            parts.append(type(item).__name__ + ": check .env and rule paths.")
+    return "\n".join(dict.fromkeys(parts))
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", nargs="?", choices=["run", "doctor", "healthcheck"], default="run")
     args = parser.parse_args()
-    settings = Settings()
-    if args.command == "healthcheck":
-        try:
-            stamp = float((settings.data_dir / "heartbeat").read_text())
-            if time.time() - stamp > 45:
-                raise ValueError("Stale heartbeat")
-        except (ValueError, OSError):
-            sys.exit(1)
-        return
-    # Avoid third-party HTTP logs that may contain Telegram bot token URLs.
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     for name in ("httpx", "httpcore", "openai", "aiogram"):
         logging.getLogger(name).setLevel(logging.CRITICAL)
-    if args.command == "doctor":
-        asyncio.run(doctor(settings))
-    else:
-        from .bot import run
+    try:
+        settings = Settings()
+        if args.command == "healthcheck":
+            stamp = float((settings.data_dir / "heartbeat").read_text())
+            if time.time() - stamp > 45:
+                raise ValueError("Stale heartbeat")
+        elif args.command == "doctor":
+            asyncio.run(doctor(settings))
+        else:
+            from .bot import run
 
-        asyncio.run(run(settings))
+            asyncio.run(run(settings))
+    except Exception as error:
+        print(diagnosis(error), file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

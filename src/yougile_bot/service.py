@@ -14,8 +14,8 @@ class Service:
     def __init__(self, settings, store, connect=connection):
         self.s, self.store, self.connect = settings, store, connect
 
-    def task_url(self, task_id):
-        return self.s.yougile_team_url + "#" + quote(task_id, safe="")
+    def task_url(self, task_id, task_key=None):
+        return self.s.yougile_team_url + "#" + quote(task_key or task_id, safe="")
 
     async def confirm(self, rid, user_id, choice, token):
         row = self.store.get(rid)
@@ -48,12 +48,14 @@ class Service:
                 if choice >= 0:
                     await api.comment(candidate.task_id, candidate.comment)
                     task_id = candidate.task_id
+                    task_key = actual.get("task_key")
                     text = "Добавлен комментарий"
                 else:
                     created = await api.create(proposal.title, proposal.description)
                     task_id = created["id"]
+                    task_key = created.get("task_key")
                     text = "Создана задача"
-                url = self.task_url(task_id)
+                url = self.task_url(task_id, task_key)
                 self.store.patch(rid, status="done", result=url, error=None)
                 return f"{text}: {url}"
         except Exception as exc:

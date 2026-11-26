@@ -36,6 +36,7 @@ class Planner:
             **os.environ,
             "CODEX_HOME": str(codex_home),
             "OPENAI_API_KEY": self.s.openai_api_key.get_secret_value(),
+            "CODEX_API_KEY": self.s.openai_api_key.get_secret_value(),
             "RULES_ROOT": str(self.s.rules_root.resolve()),
             "RULES_ENTRY": self.s.rules_entry,
             "DATA_DIR": str(self.s.data_dir.resolve()),

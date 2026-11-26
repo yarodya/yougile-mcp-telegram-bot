@@ -29,7 +29,10 @@ class Planner:
             f"args = {json.dumps(['-m', 'yougile_bot.bridge', rid])}\n"
             'enabled_tools = ["read_task_writing_skill", "read_entire_inbox", "read_related_task"]\n'
             f"env_vars = {json.dumps([key.upper() for key in type(self.s).model_fields])}\n"
-            "startup_timeout_sec = 30\ntool_timeout_sec = 120\n"
+            "required = true\nstartup_timeout_sec = 90\ntool_timeout_sec = 120\n"
+            'tools.read_task_writing_skill.approval_mode = "approve"\n'
+            'tools.read_entire_inbox.approval_mode = "approve"\n'
+            'tools.read_related_task.approval_mode = "approve"\n'
         )
         # One worker processes plans sequentially, so this file has a single writer.
         (codex_home / "config.toml").write_text(config)

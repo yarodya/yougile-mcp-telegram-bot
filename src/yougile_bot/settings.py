@@ -1,0 +1,73 @@
+from pathlib import Path
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
+    telegram_bot_token: SecretStr
+    admin_telegram_id: int
+    allowed_telegram_ids: str = ""
+    openai_api_key: SecretStr
+    transcription_model: str = "gpt-4o-mini-transcribe"
+    codex_model: str = "gpt-5.4"
+    yougile_mcp_url: str = "https://ru.yougile.com/data/ai/mcp"
+    yougile_mcp_token: SecretStr
+    yougile_company_id: str
+    yougile_project_id: str
+    yougile_inbox_id: str
+    yougile_team_url: str
+    mcp_search_tool: str = "search_tasks"
+    mcp_get_tool: str = "get_task"
+    mcp_create_tool: str = "create_task"
+    mcp_comment_tool: str = "send_task_message"
+    mcp_search_column_field: str = "columnId"
+    mcp_search_project_field: str = "projectId"
+    mcp_search_company_field: str = "companyId"
+    mcp_get_id_field: str = "id"
+    mcp_create_column_field: str = "columnId"
+    mcp_create_title_field: str = "title"
+    mcp_create_description_field: str = "description"
+    mcp_comment_id_field: str = "taskId"
+    mcp_comment_text_field: str = "text"
+    mcp_search_extra: dict = {}
+    mcp_get_extra: dict = {}
+    mcp_create_extra: dict = {}
+    mcp_comment_extra: dict = {}
+    rules_root: Path = Path("rules")
+    rules_entry: str = "task-writing.md"
+    rules_context_files: str = ""
+    data_dir: Path = Path("data")
+    codex_timeout_seconds: int = 300
+    max_audio_bytes: int = 19_000_000
+    max_pending_requests: int = 50
+
+    @field_validator("yougile_team_url")
+    @classmethod
+    def valid_team_url(cls, value):
+        from urllib.parse import urlsplit
+
+        url = urlsplit(value)
+        if url.scheme != "https" or url.netloc != "yougile.com" or not url.path.startswith("/team/"):
+            raise ValueError("YOUGILE_TEAM_URL must be https://yougile.com/team/<team>/")
+        if url.query or url.fragment or "REPLACE_ME" in value:
+            raise ValueError("Provide your company team URL without query/fragment")
+        return value.rstrip("/") + "/"
+
+    @property
+    def allowed_ids(self) -> set[int]:
+        return {
+            self.admin_telegram_id,
+            *(int(x.strip()) for x in self.allowed_telegram_ids.split(",") if x.strip()),
+        }
+
+    def ensure_configured(self):
+        required = [self.telegram_bot_token, self.openai_api_key, self.yougile_mcp_token]
+        if any(not x.get_secret_value() for x in required):
+            raise ValueError("Fill Telegram, OpenAI and MCP tokens in .env")
+        if not all([self.yougile_company_id, self.yougile_project_id, self.yougile_inbox_id]):
+            raise ValueError("Fill YouGile company, project and Inbox IDs")
+        if not self.allowed_ids:
+            raise ValueError("At least one Telegram ID is required")
+        self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

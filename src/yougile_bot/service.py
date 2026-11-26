@@ -1,0 +1,82 @@
+import json
+import logging
+from urllib.parse import quote
+
+from .models import Proposal
+from .yougile import connection
+
+
+def fingerprint(tasks):
+    return sorted((t["id"], t["title"], t["description"]) for t in tasks)
+
+
+class Service:
+    def __init__(self, settings, store, connect=connection):
+        self.s, self.store, self.connect = settings, store, connect
+
+    def task_url(self, task_id):
+        return self.s.yougile_team_url + "#" + quote(task_id, safe="")
+
+    async def confirm(self, rid, user_id, choice, token):
+        row = self.store.get(rid)
+        if not row or row["user_id"] != user_id:
+            return "Это обращение другого пользователя."
+        if not self.store.claim(rid, user_id, "proposed", "checking", choice, token=token):
+            row = self.store.get(rid)
+            return self.status(row)
+        try:
+            proposal = Proposal.model_validate_json(row["proposal"])
+            if choice < -1 or choice >= len(proposal.candidates) or (choice == -1 and proposal.candidates):
+                raise ValueError("Invalid choice")
+            evidence = json.loads(row["evidence"])
+            async with self.connect(self.s) as api:
+                # Recheck before writing: a colleague may have added a task after the proposal.
+                current = await api.inbox()
+                if fingerprint(current) != fingerprint(evidence["tasks"]):
+                    self.store.patch(rid, status="queued", error=None)
+                    return "Inbox изменился. Проверяю дубли заново; появится новое предложение."
+                if choice >= 0:
+                    candidate = proposal.candidates[choice]
+                    known = next(
+                        t for t in evidence["tasks"] + evidence["related"] if t["id"] == candidate.task_id
+                    )
+                    actual = await api.task(candidate.task_id)
+                    if fingerprint([known]) != fingerprint([actual]):
+                        self.store.patch(rid, status="queued", error=None)
+                        return "Карточка изменилась. Подготовлю новое предложение."
+                self.store.patch(rid, status="writing")
+                if choice >= 0:
+                    await api.comment(candidate.task_id, candidate.comment)
+                    task_id = candidate.task_id
+                    text = "Добавлен комментарий"
+                else:
+                    created = await api.create(proposal.title, proposal.description)
+                    task_id = created["id"]
+                    text = "Создана задача"
+                url = self.task_url(task_id)
+                self.store.patch(rid, status="done", result=url, error=None)
+                return f"{text}: {url}"
+        except Exception as exc:
+            saved = self.store.get(rid)
+            if saved["status"] == "done" and saved["result"]:
+                logging.getLogger(__name__).warning(
+                    "MCP cleanup failed after committed result (%s)", type(exc).__name__
+                )
+                return "Запись подтверждена: " + saved["result"]
+            # Persist a conservative state before returning. Never blindly repeat external writes.
+            writing = self.store.get(rid)["status"] == "writing"
+            error = (
+                "Результат записи не подтверждён. Проверьте YouGile вручную; автоматического повтора нет."
+                if writing
+                else "Не удалось проверить актуальные задачи. Запись не выполнялась."
+            )
+            self.store.patch(rid, status="uncertain" if writing else "failed", error=error)
+            return error
+
+    @staticmethod
+    def status(row):
+        if row["result"]:
+            return row["result"]
+        if row["error"]:
+            return row["error"]
+        return f"Статус обращения {row['id']}: {row['status']}"

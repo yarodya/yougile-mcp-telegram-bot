@@ -1,0 +1,48 @@
+name: Test and deploy bot
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yougile-bot-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.7'
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+      - run: docker build -t yougile-bot:test .
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    environment: production
+    runs-on: [self-hosted, yougile-bot]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy and wait for healthy bot
+        env:
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+        run: |
+          set -eu
+          test -n "$DEPLOY_DIR"
+          test "$DEPLOY_DIR" != /
+          test -f "$DEPLOY_DIR/.env"
+          # .env and runtime state are provisioned separately and are never deleted.
+          rsync -a --delete --exclude='.env' --exclude='.env.*' \
+            --exclude='data/' --exclude='.git/' --exclude='.venv/' \
+            --exclude='external-context/' "$GITHUB_WORKSPACE/" "$DEPLOY_DIR/"
+          cd "$DEPLOY_DIR"
+          docker compose -p yougile-task-bot up -d --build --wait --wait-timeout 240
+          docker compose -p yougile-task-bot exec -T bot yougile-bot healthcheck

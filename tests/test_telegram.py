@@ -1,0 +1,29 @@
+from types import SimpleNamespace
+
+from yougile_bot.bot import authorized, preview
+from yougile_bot.models import Proposal
+
+
+def test_allowlist_and_private_chat(settings):
+    settings.allowed_telegram_ids = "42,43"
+    assert authorized(
+        SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=42)), settings
+    )
+    assert authorized(
+        SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=10001)), settings
+    )
+    assert not authorized(
+        SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=99)), settings
+    )
+    assert not authorized(
+        SimpleNamespace(chat=SimpleNamespace(type="group"), from_user=SimpleNamespace(id=10001)), settings
+    )
+
+
+def test_confirmation_contains_version_and_fits_telegram_limit():
+    p = Proposal(title="Title", description="Exact visible description", candidates=[], question="")
+    text, keyboard = preview(p, "a" * 20, "b" * 10)
+    assert p.description in text
+    button = keyboard.inline_keyboard[0][0]
+    assert button.callback_data == "confirm:" + "a" * 20 + ":" + "b" * 10 + ":-1"
+    assert len(button.callback_data.encode()) <= 64

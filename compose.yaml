@@ -1,0 +1,29 @@
+services:
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      RULES_ROOT: /context
+    volumes:
+      - bot-data:/data
+      - ${EXTERNAL_DOCS_HOST:-./rules}:/context:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      test: [CMD, yougile-bot, healthcheck]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 120s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+volumes:
+  bot-data:

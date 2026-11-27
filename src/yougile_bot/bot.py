@@ -50,6 +50,11 @@ async def send_long(bot, chat_id, text, **last_kwargs):
 
 
 async def run(settings):
+    log.info(
+        "Startup audio_enabled=%s model=%s",
+        settings.audio_transcription_enabled,
+        settings.transcription_model,
+    )
     settings.ensure_configured()
     store = Store(settings.data_dir / "journal.sqlite3")
     store.recover()
@@ -108,7 +113,10 @@ async def run(settings):
             auth = str(error)
         except Exception:
             auth = "Не удалось проверить Codex. Выполните codex-status в контейнере."
-        await message.answer(f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}")
+        audio = "включено" if settings.audio_transcription_enabled else "отключено"
+        await message.answer(
+            f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}\nРаспознавание аудио: {audio}."
+        )
 
     @router.message(F.text | F.voice | F.audio | F.document)
     async def intake(message):
@@ -127,14 +135,17 @@ async def run(settings):
         rid = store.add(message.from_user.id, message.chat.id, message.message_id, text)
         if not rid:
             return
+        log.info("Intake id=%s type=%s forwarded=%s", rid, message.content_type, bool(message.forward_origin))
         await message.answer(f"Принял обращение {rid}. Обрабатываю.", reply_to_message_id=message.message_id)
         try:
             if not text:
                 store.patch(rid, status="receiving")
                 file = message.voice or message.audio or message.document
+                log.info("Transcription started id=%s bytes=%s", rid, file.file_size)
                 text = await transcribe(bot, file, settings)
                 if len(text) > 12000:
                     raise ValueError("Transcript exceeds limit")
+                log.info("Transcription completed id=%s chars=%s", rid, len(text))
                 store.patch(rid, transcript=text)
                 await send_long(bot, message.chat.id, "Распознал:\n" + text)
             store.patch(rid, status="queued")

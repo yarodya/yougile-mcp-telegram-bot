@@ -14,7 +14,12 @@ services:
       - no-new-privileges:true
     cap_drop: [ALL]
     healthcheck:
-      test: [CMD, yougile-bot, healthcheck]
+      test:
+        - CMD
+        - python
+        - -S
+        - -c
+        - "import time; from pathlib import Path; exit_code = time.time() - float(Path('/data/heartbeat').read_text()) > 45; raise SystemExit(int(exit_code))"
       interval: 15s
       timeout: 5s
       retries: 4

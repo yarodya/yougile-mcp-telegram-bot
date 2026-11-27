@@ -1,13 +1,16 @@
 import asyncio
+import logging
 import tempfile
 from pathlib import Path
 
-from openai import AsyncOpenAI
+from openai import APITimeoutError, AsyncOpenAI
 
 from .errors import OperationError
 
+log = logging.getLogger(__name__)
 
-async def transcribe(bot, file, settings):
+
+async def transcribe(bot, file, settings, request_id=None):
     if not settings.audio_transcription_enabled:
         raise OperationError("audio_disabled")
     if not settings.openai_api_key.get_secret_value():
@@ -20,16 +23,30 @@ async def transcribe(bot, file, settings):
     # TemporaryDirectory guarantees cleanup on download, API, timeout and cancellation failures.
     with tempfile.TemporaryDirectory(prefix="audio-", dir=settings.data_dir) as folder:
         path = Path(folder) / ("input" + suffix)
-        async with asyncio.timeout(180):
-            await bot.download(file, destination=path, timeout=60)
-            if path.stat().st_size > settings.max_audio_bytes:
-                raise ValueError("Аудио превышает лимит")
-            async with AsyncOpenAI(api_key=settings.openai_api_key.get_secret_value(), max_retries=1) as api:
-                with path.open("rb") as source:
-                    result = await api.audio.transcriptions.create(
-                        model=settings.transcription_model,
-                        file=source,
-                    )
+        try:
+            async with asyncio.timeout(240):
+                await bot.download(file, destination=path, timeout=240)
+        except TimeoutError as exc:
+            raise OperationError("telegram_download_timeout") from exc
+        if path.stat().st_size > settings.max_audio_bytes:
+            raise ValueError("Аудио превышает лимит")
+        log.info(
+            "Telegram download complete id=%s bytes=%s; requesting transcription",
+            request_id,
+            path.stat().st_size,
+        )
+        try:
+            async with asyncio.timeout(600):
+                async with AsyncOpenAI(
+                    api_key=settings.openai_api_key.get_secret_value(), max_retries=1
+                ) as api:
+                    with path.open("rb") as source:
+                        result = await api.audio.transcriptions.create(
+                            model=settings.transcription_model,
+                            file=source,
+                        )
+        except (TimeoutError, APITimeoutError) as exc:
+            raise OperationError("transcription_timeout") from exc
         if not result.text.strip():
             raise ValueError("Не удалось распознать речь")
         return result.text.strip()

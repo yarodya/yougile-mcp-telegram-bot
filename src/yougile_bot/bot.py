@@ -142,7 +142,7 @@ async def run(settings):
                 store.patch(rid, status="receiving")
                 file = message.voice or message.audio or message.document
                 log.info("Transcription started id=%s bytes=%s", rid, file.file_size)
-                text = await transcribe(bot, file, settings)
+                text = await transcribe(bot, file, settings, request_id=rid)
                 if len(text) > 12000:
                     raise ValueError("Transcript exceeds limit")
                 log.info("Transcription completed id=%s chars=%s", rid, len(text))

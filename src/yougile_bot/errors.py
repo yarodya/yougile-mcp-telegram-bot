@@ -6,6 +6,8 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, RateLimi
 
 MESSAGES = {
     "subscription_limit": "Достигнут лимит Codex по подписке ChatGPT. Дождитесь восстановления лимита; перехода на API нет.",
+    "telegram_download_timeout": "Telegram не успел передать аудиофайл. Перешлите запись ещё раз.",
+    "transcription_timeout": "OpenAI не успел распознать аудио. Перешлите запись ещё раз.",
     "audio_disabled": "Распознавание аудио отключено. Распознайте голосовое в Telegram и отправьте полученный текст.",
     "api_quota": "OpenAI API: нет доступной квоты или API-кредитов. Проверьте Billing и Limits организации ключа.",
     "api_rate_limit": "OpenAI API: временный лимит запросов. Подождите и отправьте обращение заново.",

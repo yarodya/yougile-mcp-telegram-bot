@@ -30,7 +30,6 @@ jobs:
     environment: production
     runs-on: [self-hosted, yougile-bot]
     steps:
-      - uses: actions/checkout@v4
       - name: Deploy and wait for healthy bot
         env:
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
@@ -39,10 +38,15 @@ jobs:
           test -n "$DEPLOY_DIR"
           test "$DEPLOY_DIR" != /
           test -f "$DEPLOY_DIR/.env"
-          # .env and runtime state are provisioned separately and are never deleted.
-          rsync -a --delete --exclude='.env' --exclude='.env.*' \
-            --exclude='data/' --exclude='.git/' --exclude='.venv/' \
-            --exclude='external-context/' "$GITHUB_WORKSPACE/" "$DEPLOY_DIR/"
           cd "$DEPLOY_DIR"
-          docker compose -p yougile-task-bot up -d --build --wait --wait-timeout 240
+          test "$(git branch --show-current)" = master
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          git pull --ff-only origin master
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "Skipping superseded deployment. The newer commit has its own checks."
+            exit 0
+          fi
+          docker compose -p yougile-task-bot build bot
+          ./refresh.sh
+          docker compose -p yougile-task-bot up -d --no-recreate --wait --wait-timeout 240 bot
           docker compose -p yougile-task-bot exec -T bot yougile-bot healthcheck

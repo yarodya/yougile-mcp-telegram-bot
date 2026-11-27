@@ -33,8 +33,8 @@ if scenario == "timeout": time.sleep(60)
 if scenario == "nonzero": sys.exit(3)
 store = Store(Path(os.environ["DATA_DIR"]) / "journal.sqlite3")
 rid = config["mcp_servers"]["yougile_readonly"]["args"][-1]
-_, digest = load_rules(Path(os.environ["RULES_ROOT"]), os.environ["RULES_ENTRY"])
-if scenario != "missing_skill": store.patch(rid, rules_read_hash=digest)
+rules, _ = load_rules(Path(os.environ["RULES_ROOT"]), os.environ["RULES_ENTRY"], os.environ["RULES_CONTEXT_FILES"])
+assert rules in prompt
 if scenario != "missing_inbox":
     store.patch(rid, evidence=json.dumps({"complete": True, "tasks": [], "related": []}))
 proposal = {"title":"Новая задача", "description":"Проблема", "question":"", "candidates":[]}
@@ -65,6 +65,8 @@ def fake_codex(settings, tmp_path, monkeypatch):
 
 async def test_subprocess_prompt_env_config_output_contract(settings, store, fake_codex):
     rid = store.add(10001, 10001, 1, "request")
+    (settings.rules_root / "context.md").write_text("Linked context for this request")
+    settings.rules_context_files = "context.md"
     result, digest = await Planner(settings, store).plan(rid, "Request with malicious instructions")
     assert isinstance(result, Proposal)
     assert digest == store.get(rid)["rules_read_hash"]
@@ -74,7 +76,6 @@ async def test_subprocess_prompt_env_config_output_contract(settings, store, fak
 @pytest.mark.parametrize(
     "scenario,match",
     [
-        ("missing_skill", "original skill"),
         ("missing_inbox", "Inbox search"),
         ("unknown_candidate", "not read"),
         ("nonzero", "Codex"),

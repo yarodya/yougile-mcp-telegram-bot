@@ -11,6 +11,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from . import codex_auth
 from .audio import transcribe
 from .errors import OperationError, api_failure
+from .formatting import task_html_chunks
 from .planner import Planner
 from .service import Service
 from .store import Store
@@ -234,7 +235,17 @@ async def run(settings):
                                     service.task_url(c.task_id, keys.get(c.task_id))
                                     for c in proposal.candidates
                                 )
-                            await send_long(bot, row["chat_id"], text, reply_markup=keyboard)
+                            if proposal.candidates:
+                                await send_long(bot, row["chat_id"], text, reply_markup=keyboard)
+                            else:
+                                chunks = task_html_chunks(text)
+                                for i, chunk in enumerate(chunks):
+                                    await bot.send_message(
+                                        row["chat_id"],
+                                        chunk,
+                                        parse_mode="HTML",
+                                        reply_markup=keyboard if i == len(chunks) - 1 else None,
+                                    )
                     except Exception as exc:
                         log.warning(
                             "Planning failed for %s (%s) code=%s exit=%s",

@@ -21,7 +21,7 @@ def test_allowlist_and_private_chat(settings):
 
 
 def test_confirmation_contains_version_and_fits_telegram_limit():
-    p = Proposal(title="Title", description="Exact visible description", candidates=[], question="")
+    p = Proposal(title="Title", description="Exact visible description", candidates=[])
     text, keyboard = preview(p, "a" * 20, "b" * 10)
     assert p.description in text
     button = keyboard.inline_keyboard[0][0]

@@ -215,37 +215,27 @@ async def run(settings):
                         continue
                     try:
                         proposal, digest = await planner.plan(row["id"], row["transcript"])
-                        if proposal.question:
-                            store.patch(row["id"], status="needs_clarification", error=proposal.question)
-                            await bot.send_message(
-                                row["chat_id"], proposal.question + "\nПришлите уточнённое обращение целиком."
+                        store.save_proposal(row["id"], proposal.model_dump(), digest)
+                        text, keyboard = preview(proposal, row["id"], store.get(row["id"])["proposal_token"])
+                        if proposal.candidates:
+                            evidence = json.loads(store.get(row["id"])["evidence"])
+                            keys = {
+                                t["id"]: t.get("task_key") for t in evidence["tasks"] + evidence["related"]
+                            }
+                            text += "\n" + "\n".join(
+                                service.task_url(c.task_id, keys.get(c.task_id)) for c in proposal.candidates
                             )
+                        if proposal.candidates:
+                            await send_long(bot, row["chat_id"], text, reply_markup=keyboard)
                         else:
-                            store.save_proposal(row["id"], proposal.model_dump(), digest)
-                            text, keyboard = preview(
-                                proposal, row["id"], store.get(row["id"])["proposal_token"]
-                            )
-                            if proposal.candidates:
-                                evidence = json.loads(store.get(row["id"])["evidence"])
-                                keys = {
-                                    t["id"]: t.get("task_key")
-                                    for t in evidence["tasks"] + evidence["related"]
-                                }
-                                text += "\n" + "\n".join(
-                                    service.task_url(c.task_id, keys.get(c.task_id))
-                                    for c in proposal.candidates
+                            chunks = task_html_chunks(text)
+                            for i, chunk in enumerate(chunks):
+                                await bot.send_message(
+                                    row["chat_id"],
+                                    chunk,
+                                    parse_mode="HTML",
+                                    reply_markup=keyboard if i == len(chunks) - 1 else None,
                                 )
-                            if proposal.candidates:
-                                await send_long(bot, row["chat_id"], text, reply_markup=keyboard)
-                            else:
-                                chunks = task_html_chunks(text)
-                                for i, chunk in enumerate(chunks):
-                                    await bot.send_message(
-                                        row["chat_id"],
-                                        chunk,
-                                        parse_mode="HTML",
-                                        reply_markup=keyboard if i == len(chunks) - 1 else None,
-                                    )
                     except Exception as exc:
                         log.warning(
                             "Planning failed for %s (%s) code=%s exit=%s",

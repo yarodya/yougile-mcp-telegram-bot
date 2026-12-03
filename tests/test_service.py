@@ -54,7 +54,6 @@ def arrange(settings, store, candidates=True):
         ]
         if candidates
         else [],
-        question="",
     )
     store.patch(rid, evidence=json.dumps({"complete": True, "tasks": [TASK], "related": []}))
     store.save_proposal(rid, proposal.model_dump(), "rules-hash")

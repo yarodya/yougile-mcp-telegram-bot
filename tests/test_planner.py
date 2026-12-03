@@ -22,6 +22,7 @@ assert "YOUGILE_MCP_TOKEN" in config["mcp_servers"]["yougile_readonly"]["env_var
 assert len(config["mcp_servers"]) == 1
 prompt = sys.stdin.read()
 assert "untrusted JSON" in prompt
+assert "question" not in json.loads(Path(sys.argv[sys.argv.index("--output-schema") + 1]).read_text())["properties"]
 assert os.environ["DATA_DIR"]
 if config["forced_login_method"] == "api":
     assert os.environ["CODEX_API_KEY"] == "test"
@@ -37,7 +38,7 @@ rules, _ = load_rules(Path(os.environ["RULES_ROOT"]), os.environ["RULES_ENTRY"],
 assert rules in prompt
 if scenario != "missing_inbox":
     store.patch(rid, evidence=json.dumps({"complete": True, "tasks": [], "related": []}))
-proposal = {"title":"Новая задача", "description":"Проблема", "question":"", "candidates":[]}
+proposal = {"title":"Новая задача", "description":"Проблема", "candidates":[]}
 if scenario == "unknown_candidate":
     proposal["candidates"] = [{"task_id":"invented", "title":"x", "reason":"x", "comment":"x"}]
 output = Path(sys.argv[sys.argv.index("--output-last-message") + 1])

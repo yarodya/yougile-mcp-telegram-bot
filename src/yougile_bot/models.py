@@ -14,5 +14,3 @@ class Proposal(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1, max_length=6000)
     candidates: list[Candidate] = Field(max_length=5)
-    question: str = Field(max_length=1000)
-    # Empty strings mean that no clarification is required.

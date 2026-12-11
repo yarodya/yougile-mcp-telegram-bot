@@ -37,6 +37,12 @@ def preview(proposal, rid, token):
             buttons.append(
                 [InlineKeyboardButton(text=f"Дополнить №{i + 1}", callback_data=f"confirm:{rid}:{token}:{i}")]
             )
+        text += (
+            f"Отдельная новая задача по исходному обращению:\n{proposal.title}\n\n{proposal.description}\n"
+        )
+        buttons.append(
+            [InlineKeyboardButton(text="Создать новую задачу", callback_data=f"confirm:{rid}:{token}:-1")]
+        )
     else:
         text = f"Предлагаю создать задачу:\n\n{proposal.title}\n\n{proposal.description}"
         buttons = [[InlineKeyboardButton(text="Создать задачу", callback_data=f"confirm:{rid}:{token}:-1")]]

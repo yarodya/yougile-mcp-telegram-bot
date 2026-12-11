@@ -28,7 +28,7 @@ class Service:
             saved_proposal = json.loads(row["proposal"])
             saved_proposal.pop("question", None)  # Drafts saved by earlier versions.
             proposal = Proposal.model_validate(saved_proposal)
-            if choice < -1 or choice >= len(proposal.candidates) or (choice == -1 and proposal.candidates):
+            if choice < -1 or choice >= len(proposal.candidates):
                 raise ValueError("Invalid choice")
             evidence = json.loads(row["evidence"])
             async with self.connect(self.s) as api:

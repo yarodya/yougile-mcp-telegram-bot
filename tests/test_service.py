@@ -122,10 +122,11 @@ async def test_incomplete_recheck_does_not_write(settings, store):
     assert store.get(rid)["status"] == "failed"
 
 
-async def test_cannot_force_creation_with_existing_match(settings, store):
+async def test_can_choose_new_task_from_original_draft_with_existing_match(settings, store):
     rid, api, service = arrange(settings, store)
     await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
-    assert not api.creations
+    assert api.creations == [("Выдавать доступ после оплаты", "Проблема и ожидаемый результат")]
+    assert not api.comments
 
 
 async def test_no_duplicate_creates_exact_preview(settings, store):

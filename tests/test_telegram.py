@@ -34,3 +34,16 @@ def test_public_intake_allows_unknown_private_user(settings):
     assert authorized(
         SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=99)), settings
     )
+
+
+def test_duplicate_preview_also_shows_independent_new_task():
+    from yougile_bot.models import Candidate
+
+    p = Proposal(
+        title="Original request draft",
+        description="Original facts",
+        candidates=[Candidate(task_id="a", title="Similar", reason="same", comment="Generated comment")],
+    )
+    text, keyboard = preview(p, "rid", "token")
+    assert p.description in text
+    assert any(b.callback_data.endswith(":-1") for row in keyboard.inline_keyboard for b in row)

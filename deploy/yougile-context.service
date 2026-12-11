@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish current YouGile task-writing conventions
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/yougile-context.env
+ExecStart=/usr/bin/env python3 -m yougile_bot.context_sync ${CONTEXT_SOURCE_DIR} ${CONTEXT_PUBLISH_DIR}
+TimeoutStartSec=180
+UMask=0022
+NoNewPrivileges=true
+PrivateTmp=true

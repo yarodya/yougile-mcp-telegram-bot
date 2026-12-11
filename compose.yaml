@@ -6,7 +6,7 @@ services:
     env_file: .env
     environment:
       DATA_DIR: /data
-      RULES_ROOT: /context
+      RULES_ROOT: ${RULES_ROOT:-/context}
     volumes:
       - bot-data:/data
       - ${EXTERNAL_DOCS_HOST:-./rules}:/context:ro

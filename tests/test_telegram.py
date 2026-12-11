@@ -47,3 +47,15 @@ def test_duplicate_preview_also_shows_independent_new_task():
     text, keyboard = preview(p, "rid", "token")
     assert p.description in text
     assert any(b.callback_data.endswith(":-1") for row in keyboard.inline_keyboard for b in row)
+
+
+def test_welcome_matches_audio_mode_and_explains_confirmation(settings):
+    from yougile_bot.bot import welcome
+
+    settings.audio_transcription_enabled = False
+    text = welcome(settings)
+    assert "сейчас не распознаю" in text
+    assert "/status" in text and "До подтверждения" in text
+    assert "из исходного обращения" in text and "сначала" in text
+    settings.audio_transcription_enabled = True
+    assert "я распознаю речь" in welcome(settings)

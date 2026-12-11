@@ -5,6 +5,7 @@ from yougile_bot.models import Proposal
 
 
 def test_allowlist_and_private_chat(settings):
+    settings.public_intake = False
     settings.allowed_telegram_ids = "42,43"
     assert authorized(
         SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=42)), settings
@@ -27,3 +28,9 @@ def test_confirmation_contains_version_and_fits_telegram_limit():
     button = keyboard.inline_keyboard[0][0]
     assert button.callback_data == "confirm:" + "a" * 20 + ":" + "b" * 10 + ":-1"
     assert len(button.callback_data.encode()) <= 64
+
+
+def test_public_intake_allows_unknown_private_user(settings):
+    assert authorized(
+        SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=99)), settings
+    )

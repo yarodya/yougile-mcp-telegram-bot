@@ -11,12 +11,26 @@ class Store:
         self.path = path
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT,
+                language_code TEXT, created REAL NOT NULL, updated REAL NOT NULL)""")
+
             db.execute("""CREATE TABLE IF NOT EXISTS requests (
                 id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
                 message_id INTEGER NOT NULL, status TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '',
                 proposal TEXT, rules_hash TEXT, rules_read_hash TEXT, evidence TEXT, proposal_token TEXT, choice INTEGER, result TEXT, error TEXT,
                 created REAL NOT NULL, updated REAL NOT NULL,
                 UNIQUE(chat_id, message_id))""")
+
+    def save_user(self, user):
+        now = time.time()
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO users VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                username=excluded.username, first_name=excluded.first_name,
+                last_name=excluded.last_name, language_code=excluded.language_code, updated=excluded.updated""",
+                (user.id, user.username, user.first_name, user.last_name, user.language_code, now, now),
+            )
 
     @contextmanager
     def connect(self):

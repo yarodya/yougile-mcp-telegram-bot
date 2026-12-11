@@ -24,7 +24,7 @@ def authorized(message, settings):
     return (
         message.chat.type == "private"
         and message.from_user is not None
-        and message.from_user.id in settings.allowed_ids
+        and (settings.public_intake or message.from_user.id in settings.allowed_ids)
     )
 
 
@@ -77,6 +77,7 @@ async def run(settings):
         if not authorized(message, settings):
             await message.answer("Доступ не разрешён. Обратитесь к администратору.")
             return
+        store.save_user(message.from_user)
         inputs = (
             "Пришлите текст, голосовое или аудиофайл. "
             if settings.audio_transcription_enabled
@@ -91,6 +92,7 @@ async def run(settings):
     async def status(message):
         if not authorized(message, settings):
             return
+        store.save_user(message.from_user)
         with store.connect() as db:
             rows = db.execute(
                 "SELECT * FROM requests WHERE user_id=? ORDER BY created DESC LIMIT 5",
@@ -124,6 +126,7 @@ async def run(settings):
         if not authorized(message, settings):
             await message.answer("Доступ не разрешён. Обратитесь к администратору.")
             return
+        store.save_user(message.from_user)
         if message.text and message.text.startswith("/"):
             return
         if len(store.pending()) >= settings.max_pending_requests:
@@ -186,7 +189,7 @@ async def run(settings):
         if (
             not callback.message
             or callback.message.chat.type != "private"
-            or callback.from_user.id not in settings.allowed_ids
+            or (not settings.public_intake and callback.from_user.id not in settings.allowed_ids)
         ):
             await callback.answer("Нет доступа", show_alert=True)
             return

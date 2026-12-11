@@ -22,6 +22,54 @@ class Store:
                 created REAL NOT NULL, updated REAL NOT NULL,
                 UNIQUE(chat_id, message_id))""")
 
+        with self.connect() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS images (request_id TEXT NOT NULL, message_id INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(request_id,message_id))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS messages (chat_id INTEGER, message_id INTEGER, user_id INTEGER, text TEXT, created REAL, PRIMARY KEY(chat_id,message_id))"
+            )
+            columns = {r[1] for r in db.execute("PRAGMA table_info(requests)")}
+            if "target_task" not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN target_task TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS requests_user ON requests(user_id,created)")
+
+    def receive_message(self, message):
+        with self.connect() as db:
+            return bool(
+                db.execute(
+                    "INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)",
+                    (
+                        message.chat.id,
+                        message.message_id,
+                        message.from_user.id,
+                        message.text or message.caption or "",
+                        time.time(),
+                    ),
+                ).rowcount
+            )
+
+    def latest(self, user_id, chat_id, status):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM requests WHERE user_id=? AND chat_id=? AND status=? ORDER BY created DESC LIMIT 1",
+                (user_id, chat_id, status),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def add_image(self, rid, message_id, data):
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO images VALUES (?,?,?)", (rid, message_id, data))
+
+    def images(self, rid):
+        with self.connect() as db:
+            return [
+                row[0]
+                for row in db.execute(
+                    "SELECT data FROM images WHERE request_id=? ORDER BY message_id", (rid,)
+                )
+            ]
+
     def save_user(self, user):
         now = time.time()
         with self.connect() as db:
@@ -58,6 +106,7 @@ class Store:
 
     def patch(self, rid, **fields):
         allowed = {
+            "target_task",
             "status",
             "transcript",
             "proposal",

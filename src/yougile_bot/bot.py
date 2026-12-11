@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import io
 import json
 import logging
 import time
@@ -12,6 +13,7 @@ from . import codex_auth
 from .audio import transcribe
 from .errors import OperationError, api_failure
 from .formatting import task_html_chunks
+from .images import inline_image
 from .planner import Planner
 from .service import Service
 from .store import Store
@@ -127,6 +129,113 @@ async def run(settings):
             f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}\nРаспознавание аудио: {audio}."
         )
 
+    @router.message(F.photo | (F.document.mime_type.startswith("image/")))
+    async def image_intake(message):
+        if not authorized(message, settings):
+            return
+        store.save_user(message.from_user)
+        if not store.receive_message(message):
+            return
+        file = message.photo[-1] if message.photo else message.document
+        if file.file_size is None or file.file_size > 10_000_000:
+            await message.answer("Пришлите изображение до 10 МБ.")
+            return
+        waiting = store.latest(message.from_user.id, message.chat.id, "awaiting_context")
+        current = None if waiting else store.latest(message.from_user.id, message.chat.id, "proposed")
+        if current and current.get("target_task"):
+            current = None
+        if current:
+            waiting = current
+        rid = (
+            waiting["id"]
+            if waiting
+            else store.add(message.from_user.id, message.chat.id, message.message_id, message.caption or "")
+        )
+        if not rid:
+            return
+        if len(store.images(rid)) >= 10:
+            await message.answer("До 10 изображений на обращение. Пришлите контекст текстом.")
+            return
+        try:
+            data = io.BytesIO()
+            await bot.download(file, destination=data)
+            encoded = await asyncio.to_thread(inline_image, data.getvalue())
+            folder = settings.data_dir / "images" / rid
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{message.message_id}.original").write_bytes(data.getvalue())
+            async with busy:
+                if current:
+                    if not store.claim(rid, message.from_user.id, "proposed", "receiving"):
+                        await message.answer(
+                            "Обращение уже обработано. Пришлите изображение заново для дополнения задачи."
+                        )
+                        return
+                store.add_image(rid, message.message_id, encoded)
+        except Exception:
+            if not waiting:
+                store.patch(rid, status="failed", error="Не удалось принять изображение")
+            await message.answer("Не удалось принять изображение. Попробуйте отправить как фото.")
+            return
+        if message.caption or current:
+            original = waiting["transcript"] if waiting else ""
+            store.patch(
+                rid,
+                transcript=(original + "\n" + (message.caption or "")).strip(),
+                status="queued",
+                target_task=None,
+            )
+            wake.set()
+            await message.answer("Изображение и контекст приняты. Подготовлю предложение.")
+            return
+        store.patch(rid, status="awaiting_context")
+        previous = store.latest(message.from_user.id, message.chat.id, "done")
+        buttons = None
+        if previous and previous.get("target_task"):
+            store.patch(rid, target_task=previous["target_task"])
+            buttons = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="Добавить к последней задаче", callback_data=f"attach:{rid}")]
+                ]
+            )
+        await message.answer(
+            "Изображение сохранено. Опишите проблему следующим сообщением — подготовлю задачу. Можно прислать ещё изображения."
+            + (
+                " Или добавьте его как проявление проблемы к последней задаче кнопкой ниже."
+                if buttons
+                else ""
+            ),
+            reply_markup=buttons,
+        )
+
+    @router.callback_query(F.data.startswith("attach:"))
+    async def attach(callback):
+        rid = callback.data.split(":", 1)[1]
+        row = store.get(rid)
+        if (
+            not callback.message
+            or not row
+            or row["user_id"] != callback.from_user.id
+            or not authorized(callback.message.model_copy(update={"from_user": callback.from_user}), settings)
+        ):
+            await callback.answer("Нет доступа")
+            return
+        if not row.get("target_task") or row["status"] != "awaiting_context":
+            await callback.answer("Уже обработано или задача недоступна")
+            return
+        store.save_proposal(rid, {}, "")
+        token = store.get(rid)["proposal_token"]
+        await callback.message.answer(
+            "Добавить сохранённые изображения как проявление проблемы в чат задачи?\n"
+            + service.task_url(row["target_task"]),
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="Подтвердить", callback_data=f"confirm:{rid}:{token}:-1")],
+                    [InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{rid}:{token}")],
+                ]
+            ),
+        )
+        await callback.answer()
+
     @router.message(F.text | F.voice | F.audio | F.document)
     async def intake(message):
         if not authorized(message, settings):
@@ -135,6 +244,8 @@ async def run(settings):
         store.save_user(message.from_user)
         if message.text and message.text.startswith("/"):
             return
+        if not store.receive_message(message):
+            return
         if len(store.pending()) >= settings.max_pending_requests:
             await message.answer("Очередь заполнена. Попробуйте позже.")
             return
@@ -142,7 +253,14 @@ async def run(settings):
         if len(text) > 12000:
             await message.answer("Сократите обращение до 12 000 символов.")
             return
-        rid = store.add(message.from_user.id, message.chat.id, message.message_id, text)
+        waiting = store.latest(message.from_user.id, message.chat.id, "awaiting_context")
+        rid = (
+            waiting["id"]
+            if waiting
+            else store.add(message.from_user.id, message.chat.id, message.message_id, text)
+        )
+        if waiting:
+            store.patch(rid, transcript=text, target_task=None)
         if not rid:
             return
         log.info("Intake id=%s type=%s forwarded=%s", rid, message.content_type, bool(message.forward_origin))
@@ -156,7 +274,7 @@ async def run(settings):
                 if len(text) > 12000:
                     raise ValueError("Transcript exceeds limit")
                 log.info("Transcription completed id=%s chars=%s", rid, len(text))
-                store.patch(rid, transcript=text)
+                store.patch(rid, transcript=text, target_task=None)
                 await send_long(bot, message.chat.id, "Распознал:\n" + text)
             store.patch(rid, status="queued")
             wake.set()

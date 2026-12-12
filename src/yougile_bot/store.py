@@ -29,6 +29,9 @@ class Store:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS messages (chat_id INTEGER, message_id INTEGER, user_id INTEGER, text TEXT, created REAL, PRIMARY KEY(chat_id,message_id))"
             )
+            db.execute("""CREATE TABLE IF NOT EXISTS image_intakes (
+                chat_id INTEGER, message_id INTEGER, request_id TEXT NOT NULL,
+                previous_status TEXT, PRIMARY KEY(chat_id,message_id))""")
             columns = {r[1] for r in db.execute("PRAGMA table_info(requests)")}
             if "target_task" not in columns:
                 db.execute("ALTER TABLE requests ADD COLUMN target_task TEXT")
@@ -36,6 +39,8 @@ class Store:
 
     def accept_message(self, message, transcript="", *, existing_id=None, status="receiving"):
         """Commit the receipt with recoverable request state before any network awaits."""
+        if status not in {"queued", "receiving", "receiving_image"}:
+            raise ValueError("Unsupported intake state")
         now = time.time()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -51,34 +56,97 @@ class Store:
             ).rowcount
             if not inserted:
                 return None
+            if status == "receiving_image" and not existing_id:
+                prior = db.execute(
+                    "SELECT id FROM requests WHERE chat_id=? AND message_id=? AND user_id=? AND status='failed'",
+                    (message.chat.id, message.message_id, message.from_user.id),
+                ).fetchone()
+                existing_id = prior["id"] if prior else None
+            previous_status = None
             if existing_id:
                 row = db.execute(
-                    "SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=? AND status IN ('awaiting_context','proposed')",
+                    "SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=? AND status IN ('awaiting_context','proposed','failed')",
                     (existing_id, message.from_user.id, message.chat.id),
                 ).fetchone()
                 if not row:
                     raise ValueError("Request no longer accepts context")
-                if status is not None:
+                previous_status = row["status"]
+                if status == "receiving_image":
+                    db.execute(
+                        "UPDATE requests SET status=?,updated=? WHERE id=?", (status, now, existing_id)
+                    )
+                else:
                     db.execute(
                         "UPDATE requests SET transcript=?,status=?,target_task=NULL,error=NULL,updated=? WHERE id=?",
                         (transcript, status, now, existing_id),
                     )
-                return existing_id
-            rid = uuid.uuid4().hex[:20]
-            inserted = db.execute(
-                "INSERT OR IGNORE INTO requests (id,user_id,chat_id,message_id,status,transcript,created,updated) VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    rid,
-                    message.from_user.id,
-                    message.chat.id,
-                    message.message_id,
-                    status or "receiving",
-                    transcript,
-                    now,
-                    now,
-                ),
-            ).rowcount
-            return rid if inserted else None
+                rid = existing_id
+            else:
+                rid = uuid.uuid4().hex[:20]
+                inserted = db.execute(
+                    "INSERT OR IGNORE INTO requests (id,user_id,chat_id,message_id,status,transcript,created,updated) VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        rid,
+                        message.from_user.id,
+                        message.chat.id,
+                        message.message_id,
+                        status,
+                        transcript,
+                        now,
+                        now,
+                    ),
+                ).rowcount
+                if not inserted:
+                    return None
+            if status == "receiving_image":
+                db.execute(
+                    "INSERT INTO image_intakes VALUES (?,?,?,?)",
+                    (message.chat.id, message.message_id, rid, previous_status),
+                )
+            return rid
+
+    def finish_image(self, rid, message_id, data, *, transcript, status, target_task=None):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            pending = db.execute(
+                "SELECT * FROM image_intakes WHERE request_id=? AND message_id=?", (rid, message_id)
+            ).fetchone()
+            if not pending:
+                raise ValueError("Image intake is no longer active")
+            db.execute("INSERT INTO images VALUES (?,?,?)", (rid, message_id, data))
+            db.execute(
+                "UPDATE requests SET transcript=?,status=?,target_task=?,error=NULL,updated=? WHERE id=? AND status='receiving_image'",
+                (transcript, status, target_task, time.time(), rid),
+            )
+            db.execute("DELETE FROM image_intakes WHERE request_id=? AND message_id=?", (rid, message_id))
+
+    @staticmethod
+    def _abort_image(db, pending):
+        db.execute(
+            "UPDATE requests SET status=?,error=?,updated=? WHERE id=? AND status='receiving_image'",
+            (
+                pending["previous_status"] or "failed",
+                "Изображение не было сохранено. Пришлите его ещё раз.",
+                time.time(),
+                pending["request_id"],
+            ),
+        )
+        db.execute(
+            "DELETE FROM messages WHERE chat_id=? AND message_id=?",
+            (pending["chat_id"], pending["message_id"]),
+        )
+        db.execute(
+            "DELETE FROM image_intakes WHERE chat_id=? AND message_id=?",
+            (pending["chat_id"], pending["message_id"]),
+        )
+
+    def fail_image(self, chat_id, message_id):
+        with self.connect() as db:
+            pending = db.execute(
+                "SELECT * FROM image_intakes WHERE chat_id=? AND message_id=?", (chat_id, message_id)
+            ).fetchone()
+            if pending:
+                self._abort_image(db, pending)
 
     def latest(self, user_id, chat_id, status):
         with self.connect() as db:
@@ -181,6 +249,8 @@ class Store:
     def recover(self):
         # A write may have reached YouGile; never replay it automatically.
         with self.connect() as db:
+            for pending in db.execute("SELECT * FROM image_intakes").fetchall():
+                self._abort_image(db, pending)
             db.execute(
                 "UPDATE requests SET status='uncertain',error='Перезапуск во время записи; проверьте YouGile перед повтором' WHERE status='writing'"
             )

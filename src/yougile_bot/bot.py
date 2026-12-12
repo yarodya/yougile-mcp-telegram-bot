@@ -180,14 +180,22 @@ async def run(settings):
             current = None
         if current:
             waiting = current
+        if waiting and len(store.images(waiting["id"])) >= 10:
+            await message.answer("До 10 изображений на обращение. Пришлите контекст текстом.")
+            return
         rid = store.accept_message(
-            message, message.caption or "", existing_id=waiting["id"] if waiting else None, status=None
+            message,
+            message.caption or "",
+            existing_id=waiting["id"] if waiting else None,
+            status="receiving_image",
         )
         if not rid:
             return
-        if len(store.images(rid)) >= 10:
-            await message.answer("До 10 изображений на обращение. Пришлите контекст текстом.")
-            return
+        original = waiting["transcript"] if waiting else ""
+        transcript = (original + "\n" + (message.caption or "")).strip()
+        queued = bool(transcript)
+        previous = store.latest(message.from_user.id, message.chat.id, "done")
+        target = previous.get("target_task") if previous and not queued else None
         stage = "download"
         try:
             data = io.BytesIO()
@@ -198,15 +206,15 @@ async def run(settings):
             folder = settings.data_dir / "images" / rid
             folder.mkdir(parents=True, exist_ok=True)
             (folder / f"{message.message_id}.original").write_bytes(data.getvalue())
-            async with busy:
-                if current:
-                    if not store.claim(rid, message.from_user.id, "proposed", "receiving"):
-                        await message.answer(
-                            "Обращение уже обработано. Пришлите изображение заново для дополнения задачи."
-                        )
-                        return
-                stage = "save_attachment"
-                store.add_image(rid, message.message_id, encoded)
+            stage = "save_attachment"
+            store.finish_image(
+                rid,
+                message.message_id,
+                encoded,
+                transcript=transcript,
+                status="queued" if queued else "awaiting_context",
+                target_task=target,
+            )
         except Exception as exc:
             # Keep stage/type/frames, but not exception text: Telegram URLs can contain credentials.
             log.warning(
@@ -221,28 +229,15 @@ async def run(settings):
                     f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(exc.__traceback__)
                 ),
             )
-            if current and store.get(rid)["status"] == "receiving":
-                store.patch(rid, status="proposed")
-            if not waiting:
-                store.patch(rid, status="failed", error="Не удалось принять изображение")
+            store.fail_image(message.chat.id, message.message_id)
             await message.answer("Не удалось принять изображение. Попробуйте отправить как фото.")
             return
-        if message.caption or current:
-            original = waiting["transcript"] if waiting else ""
-            store.patch(
-                rid,
-                transcript=(original + "\n" + (message.caption or "")).strip(),
-                status="queued",
-                target_task=None,
-            )
+        if queued:
             wake.set()
             await message.answer("Изображение и контекст приняты. Подготовлю предложение.")
             return
-        store.patch(rid, status="awaiting_context")
-        previous = store.latest(message.from_user.id, message.chat.id, "done")
         buttons = None
-        if previous and previous.get("target_task"):
-            store.patch(rid, target_task=previous["target_task"])
+        if target:
             buttons = InlineKeyboardMarkup(
                 inline_keyboard=[
                     [InlineKeyboardButton(text="Добавить к последней задаче", callback_data=f"attach:{rid}")]

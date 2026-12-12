@@ -73,11 +73,36 @@ async def test_image_storage_failure_has_safe_stage_diagnostics(handlers, store,
     async def download(_file, *, destination):
         destination.write(data.getvalue())
 
-    def broken_save(*_):
+    def broken_save(*_, **_kwargs):
         raise OSError(28, "private-path")
 
     bot.download.side_effect = download
-    monkeypatch.setattr(store, "add_image", broken_save)
+    monkeypatch.setattr(store, "finish_image", broken_save)
     await callbacks["image_intake"](incoming(photo=True))
     assert "save_attachment" in caplog.text and "OSError" in caplog.text
     assert "errno=28" in caplog.text and "private-path" not in caplog.text
+
+
+async def test_photo_after_preview_requeues_original_context_and_invalidates_old_button(handlers, store):
+    import io
+
+    from PIL import Image
+
+    callbacks, bot = handlers
+    rid = store.add(42, 42, 10, "Original context")
+    store.save_proposal(rid, {"title": "Old"}, "rules")
+    token = store.get(rid)["proposal_token"]
+    data = io.BytesIO()
+    Image.new("RGB", (20, 20), "red").save(data, format="PNG")
+
+    async def download(_file, *, destination):
+        assert store.get(rid)["status"] == "receiving_image"
+        assert not store.claim(rid, 42, "proposed", "checking", token=token)
+        destination.write(data.getvalue())
+
+    bot.download.side_effect = download
+    await callbacks["image_intake"](incoming(11, photo=True))
+    row = store.get(rid)
+    assert row["status"] == "queued" and row["transcript"] == "Original context"
+    assert len(store.images(rid)) == 1
+    assert not store.claim(rid, 42, "proposed", "checking", token=token)

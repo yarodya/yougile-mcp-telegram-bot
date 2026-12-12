@@ -85,3 +85,15 @@ async def test_both_preview_paths_render_html_and_keep_buttons_only_on_last_chun
         assert "<b>Проблема</b>" in rendered
         assert "&lt;p&gt;" not in rendered and "<p>" not in rendered
         assert proposal.description == description
+
+
+def test_public_planning_error_has_an_available_next_step():
+    from yougile_bot.bot import planning_error
+    from yougile_bot.errors import OperationError
+
+    for error in (RuntimeError(), OperationError("codex_auth")):
+        public = planning_error(error, is_admin=False)
+        assert "позже" in public
+        assert "/health" not in public and "doctor" not in public and "codex-login" not in public
+    assert "/health" in planning_error(RuntimeError(), is_admin=True)
+    assert "codex-login" in planning_error(OperationError("codex_auth"), is_admin=True)

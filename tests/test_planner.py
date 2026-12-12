@@ -12,7 +12,7 @@ from yougile_bot.planner import Planner
 from yougile_bot.rules import load_rules
 
 FAKE_CODEX = """
-import json, os, sys, time, tomllib
+import base64, json, os, sys, time, tomllib
 from pathlib import Path
 from yougile_bot.store import Store
 from yougile_bot.rules import load_rules
@@ -22,6 +22,10 @@ assert "YOUGILE_MCP_TOKEN" in config["mcp_servers"]["yougile_readonly"]["env_var
 assert len(config["mcp_servers"]) == 1
 prompt = sys.stdin.read()
 assert "untrusted JSON" in prompt
+if "TEST_EXPECT_IMAGES" in os.environ:
+    image_paths = [Path(sys.argv[i + 1]) for i, value in enumerate(sys.argv) if value == "--image"]
+    assert [base64.b64encode(p.read_bytes()).decode() for p in image_paths] == json.loads(os.environ["TEST_EXPECT_IMAGES"])
+    assert json.dumps(os.environ["TEST_EXPECT_REQUEST"], ensure_ascii=False) in prompt
 assert "question" not in json.loads(Path(sys.argv[sys.argv.index("--output-schema") + 1]).read_text())["properties"]
 assert os.environ["DATA_DIR"]
 if config["forced_login_method"] == "api":

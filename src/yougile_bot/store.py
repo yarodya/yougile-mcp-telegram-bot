@@ -34,20 +34,51 @@ class Store:
                 db.execute("ALTER TABLE requests ADD COLUMN target_task TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS requests_user ON requests(user_id,created)")
 
-    def receive_message(self, message):
+    def accept_message(self, message, transcript="", *, existing_id=None, status="receiving"):
+        """Commit the receipt with recoverable request state before any network awaits."""
+        now = time.time()
         with self.connect() as db:
-            return bool(
-                db.execute(
-                    "INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)",
-                    (
-                        message.chat.id,
-                        message.message_id,
-                        message.from_user.id,
-                        message.text or message.caption or "",
-                        time.time(),
-                    ),
-                ).rowcount
-            )
+            db.execute("BEGIN IMMEDIATE")
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)",
+                (
+                    message.chat.id,
+                    message.message_id,
+                    message.from_user.id,
+                    message.text or message.caption or "",
+                    now,
+                ),
+            ).rowcount
+            if not inserted:
+                return None
+            if existing_id:
+                row = db.execute(
+                    "SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=? AND status IN ('awaiting_context','proposed')",
+                    (existing_id, message.from_user.id, message.chat.id),
+                ).fetchone()
+                if not row:
+                    raise ValueError("Request no longer accepts context")
+                if status is not None:
+                    db.execute(
+                        "UPDATE requests SET transcript=?,status=?,target_task=NULL,error=NULL,updated=? WHERE id=?",
+                        (transcript, status, now, existing_id),
+                    )
+                return existing_id
+            rid = uuid.uuid4().hex[:20]
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO requests (id,user_id,chat_id,message_id,status,transcript,created,updated) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    rid,
+                    message.from_user.id,
+                    message.chat.id,
+                    message.message_id,
+                    status or "receiving",
+                    transcript,
+                    now,
+                    now,
+                ),
+            ).rowcount
+            return rid if inserted else None
 
     def latest(self, user_id, chat_id, status):
         with self.connect() as db:
@@ -153,9 +184,12 @@ class Store:
             db.execute(
                 "UPDATE requests SET status='uncertain',error='Перезапуск во время записи; проверьте YouGile перед повтором' WHERE status='writing'"
             )
+            db.execute(
+                "UPDATE requests SET status='proposed' WHERE status='checking' AND target_task IS NOT NULL"
+            )
             db.execute("UPDATE requests SET status='queued' WHERE status IN ('planning','checking')")
             db.execute(
-                "UPDATE requests SET status='failed',error='Перезапуск во время загрузки аудио; отправьте сообщение заново' WHERE status='receiving'"
+                "UPDATE requests SET status='failed',error='Перезапуск во время приёма; отправьте сообщение заново' WHERE status='receiving'"
             )
 
     def save_proposal(self, rid, proposal, digest):

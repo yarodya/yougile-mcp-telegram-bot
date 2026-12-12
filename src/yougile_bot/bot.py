@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import time
+import traceback
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -50,6 +51,14 @@ def preview(proposal, rid, token):
         buttons = [[InlineKeyboardButton(text="Создать задачу", callback_data=f"confirm:{rid}:{token}:-1")]]
     buttons.append([InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{rid}:{token}")])
     return text, InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def planning_error(error, *, is_admin):
+    if not is_admin:
+        return "Не удалось подготовить предложение. В YouGile ничего не записано. Попробуйте отправить обращение позже."
+    if isinstance(error, OperationError):
+        return str(error) + " Ничего не записано."
+    return "Не удалось завершить проверку Inbox и правил. Ничего не записано. Проверьте /health и doctor."
 
 
 def welcome(settings):
@@ -161,8 +170,6 @@ async def run(settings):
         if not authorized(message, settings):
             return
         store.save_user(message.from_user)
-        if not store.receive_message(message):
-            return
         file = message.photo[-1] if message.photo else message.document
         if file.file_size is None or file.file_size > 10_000_000:
             await message.answer("Пришлите изображение до 10 МБ.")
@@ -173,20 +180,21 @@ async def run(settings):
             current = None
         if current:
             waiting = current
-        rid = (
-            waiting["id"]
-            if waiting
-            else store.add(message.from_user.id, message.chat.id, message.message_id, message.caption or "")
+        rid = store.accept_message(
+            message, message.caption or "", existing_id=waiting["id"] if waiting else None, status=None
         )
         if not rid:
             return
         if len(store.images(rid)) >= 10:
             await message.answer("До 10 изображений на обращение. Пришлите контекст текстом.")
             return
+        stage = "download"
         try:
             data = io.BytesIO()
             await bot.download(file, destination=data)
+            stage = "decode"
             encoded = await asyncio.to_thread(inline_image, data.getvalue())
+            stage = "save_original"
             folder = settings.data_dir / "images" / rid
             folder.mkdir(parents=True, exist_ok=True)
             (folder / f"{message.message_id}.original").write_bytes(data.getvalue())
@@ -197,8 +205,24 @@ async def run(settings):
                             "Обращение уже обработано. Пришлите изображение заново для дополнения задачи."
                         )
                         return
+                stage = "save_attachment"
                 store.add_image(rid, message.message_id, encoded)
-        except Exception:
+        except Exception as exc:
+            # Keep stage/type/frames, but not exception text: Telegram URLs can contain credentials.
+            log.warning(
+                "Image intake failed id=%s user=%s message=%s stage=%s error_type=%s errno=%s frames=%s",
+                rid,
+                message.from_user.id,
+                message.message_id,
+                stage,
+                type(exc).__name__,
+                getattr(exc, "errno", None),
+                " > ".join(
+                    f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(exc.__traceback__)
+                ),
+            )
+            if current and store.get(rid)["status"] == "receiving":
+                store.patch(rid, status="proposed")
             if not waiting:
                 store.patch(rid, status="failed", error="Не удалось принять изображение")
             await message.answer("Не удалось принять изображение. Попробуйте отправить как фото.")
@@ -271,8 +295,6 @@ async def run(settings):
         store.save_user(message.from_user)
         if message.text and message.text.startswith("/"):
             return
-        if not store.receive_message(message):
-            return
         if len(store.pending()) >= settings.max_pending_requests:
             await message.answer("Очередь заполнена. Попробуйте позже.")
             return
@@ -281,30 +303,32 @@ async def run(settings):
             await message.answer("Сократите обращение до 12 000 символов.")
             return
         waiting = store.latest(message.from_user.id, message.chat.id, "awaiting_context")
-        rid = (
-            waiting["id"]
-            if waiting
-            else store.add(message.from_user.id, message.chat.id, message.message_id, text)
+        rid = store.accept_message(
+            message,
+            text,
+            existing_id=waiting["id"] if waiting else None,
+            status="queued" if text else "receiving",
         )
-        if waiting:
-            store.patch(rid, transcript=text, target_task=None)
         if not rid:
             return
         log.info("Intake id=%s type=%s forwarded=%s", rid, message.content_type, bool(message.forward_origin))
-        await message.answer(f"Принял обращение {rid}. Обрабатываю.", reply_to_message_id=message.message_id)
-        try:
-            if not text:
-                store.patch(rid, status="receiving")
-                file = message.voice or message.audio or message.document
-                log.info("Transcription started id=%s bytes=%s", rid, file.file_size)
-                text = await transcribe(bot, file, settings, request_id=rid)
-                if len(text) > 12000:
-                    raise ValueError("Transcript exceeds limit")
-                log.info("Transcription completed id=%s chars=%s", rid, len(text))
-                store.patch(rid, transcript=text, target_task=None)
-                await send_long(bot, message.chat.id, "Распознал:\n" + text)
-            store.patch(rid, status="queued")
+        if text:
             wake.set()
+        try:
+            await message.answer(
+                f"Принял обращение {rid}. Обрабатываю.", reply_to_message_id=message.message_id
+            )
+        except Exception as exc:
+            log.warning("Intake acknowledgement failed id=%s error_type=%s", rid, type(exc).__name__)
+        if text:
+            return
+        try:
+            file = message.voice or message.audio or message.document
+            log.info("Transcription started id=%s bytes=%s", rid, file.file_size)
+            text = await transcribe(bot, file, settings, request_id=rid)
+            if len(text) > 12000:
+                raise ValueError("Transcript exceeds limit")
+            log.info("Transcription completed id=%s chars=%s", rid, len(text))
         except Exception as exc:
             failure = api_failure(exc)
             log.warning(
@@ -320,6 +344,10 @@ async def run(settings):
                 error = str(failure)
             store.patch(rid, status="failed", error=error)
             await message.answer(error)
+            return
+        store.patch(rid, status="queued", transcript=text, target_task=None)
+        wake.set()
+        await send_long(bot, message.chat.id, "Распознал:\n" + text)
 
     @router.callback_query(F.data.startswith("cancel:"))
     async def cancel(callback):
@@ -388,9 +416,7 @@ async def run(settings):
                             exc.code if isinstance(exc, OperationError) else "planning_failed",
                             exc.exit_code if isinstance(exc, OperationError) else None,
                         )
-                        error = "Не удалось завершить проверку Inbox и правил. Ничего не записано. Проверьте /health и doctor."
-                        if isinstance(exc, OperationError):
-                            error = str(exc) + " Ничего не записано."
+                        error = planning_error(exc, is_admin=row["user_id"] == settings.admin_telegram_id)
                         store.patch(row["id"], status="failed", error=error)
                         with contextlib.suppress(Exception):
                             await bot.send_message(row["chat_id"], error)

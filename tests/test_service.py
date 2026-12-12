@@ -211,3 +211,21 @@ async def test_created_card_preserved_when_image_delivery_fails(settings, store)
     assert "#new" in Service.status(store.get(rid))
     await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     assert len(api.creations) == 1
+
+
+async def test_restart_during_attachment_check_preserves_target_and_confirmation(settings, store):
+    rid, api, service = arrange(settings, store)
+    store.patch(rid, target_task="existing", transcript="Фото", status="checking")
+    store.add_image(rid, 9, "image")
+    token = store.get(rid)["proposal_token"]
+    store.recover()
+    assert store.get(rid)["status"] == "proposed"
+    attachments = []
+
+    async def comment(task_id, text, files):
+        attachments.append((task_id, files))
+
+    api.comment = comment
+    await service.confirm(rid, 10001, -1, token)
+    assert attachments == [("existing", ["image"])]
+    assert not api.creations

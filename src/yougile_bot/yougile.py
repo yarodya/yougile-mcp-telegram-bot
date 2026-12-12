@@ -257,8 +257,13 @@ class Yougile:
             self.s.mcp_create_description_field: description,
         }
 
-    async def comment(self, task_id, text):
-        raw = await self.call(self.tool_name("comment"), self.comment_args(task_id, text))
+    async def comment(self, task_id, text, attachments=None):
+        args = self.comment_args(task_id, text)
+        if attachments:
+            if self.tool_name("comment") != "send_chat_message":
+                raise ContractError("Attachments require send_chat_message")
+            args["attachmentUrls"] = attachments
+        raw = await self.call(self.tool_name("comment"), args)
         if not isinstance(raw, dict) or not raw.get("messageId"):
             raise ContractError("MCP did not confirm the created comment messageId")
         return raw

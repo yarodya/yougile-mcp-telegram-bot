@@ -25,10 +25,20 @@ class Service:
             row = self.store.get(rid)
             return self.status(row)
         try:
+            if row.get("target_task"):
+                async with self.connect(self.s) as api:
+                    actual = await api.task(row["target_task"])
+                    self.store.patch(rid, status="writing")
+                    await api.comment(
+                        actual["id"], "Проявление проблемы: " + row["transcript"], self.store.images(rid)
+                    )
+                    url = self.task_url(actual["id"], actual.get("task_key"))
+                    self.store.patch(rid, status="done", result=url)
+                    return "Изображение добавлено как проявление проблемы в чат задачи: " + url
             saved_proposal = json.loads(row["proposal"])
             saved_proposal.pop("question", None)  # Drafts saved by earlier versions.
             proposal = Proposal.model_validate(saved_proposal)
-            if choice < -1 or choice >= len(proposal.candidates) or (choice == -1 and proposal.candidates):
+            if choice < -1 or choice >= len(proposal.candidates):
                 raise ValueError("Invalid choice")
             evidence = json.loads(row["evidence"])
             async with self.connect(self.s) as api:
@@ -58,6 +68,12 @@ class Service:
                     task_key = created.get("task_key")
                     text = "Создана задача"
                 url = self.task_url(task_id, task_key)
+                self.store.patch(rid, target_task=task_id, result=url)
+                images = self.store.images(rid)
+                if images:
+                    await api.comment(
+                        task_id, "Проявление проблемы: изображения к исходному обращению", images
+                    )
                 self.store.patch(rid, status="done", result=url, error=None)
                 return f"{text}: {url}"
         except Exception as exc:
@@ -75,12 +91,12 @@ class Service:
                 else "Не удалось проверить актуальные задачи. Запись не выполнялась."
             )
             self.store.patch(rid, status="uncertain" if writing else "failed", error=error)
-            return error
+            return error + (" " + saved["result"] if saved.get("result") else "")
 
     @staticmethod
     def status(row):
+        if row["error"]:
+            return row["error"] + (" " + row["result"] if row["result"] else "")
         if row["result"]:
             return row["result"]
-        if row["error"]:
-            return row["error"]
         return f"Статус обращения {row['id']}: {row['status']}"

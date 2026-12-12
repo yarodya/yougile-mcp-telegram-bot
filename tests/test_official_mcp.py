@@ -254,3 +254,19 @@ async def test_ambiguous_batch_result_is_not_accepted_or_retried(api, created, u
     with pytest.raises(ContractError, match="exactly one"):
         await api.create("Title", "Description")
     assert api.session.call_tool.await_count == 1
+
+
+async def test_image_comment_uses_real_attachment_payload_and_requires_ack(api):
+    images = ["data:image/jpeg;name=manifestation.jpg;base64,eA=="]
+    api.session.call_tool.return_value = response({"messageId": "confirmed"})
+    await api.comment("technical-id", "Проявление проблемы", images)
+    call = api.session.call_tool.call_args
+    assert call.args[0] == "send_chat_message"
+    payload = call.args[1]
+    assert payload["chatId"] == "technical-id"
+    assert payload["attachmentUrls"] == images
+    assert payload["text"] == "Проявление проблемы"
+    validate(payload, SCHEMAS["send_chat_message"])
+    api.session.call_tool.return_value = response({})
+    with pytest.raises(ContractError):
+        await api.comment("technical-id", "Проявление проблемы", images)

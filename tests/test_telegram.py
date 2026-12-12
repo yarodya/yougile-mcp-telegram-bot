@@ -59,3 +59,29 @@ def test_welcome_matches_audio_mode_and_explains_confirmation(settings):
     assert "из исходного обращения" in text and "сначала" in text
     settings.audio_transcription_enabled = True
     assert "я распознаю речь" in welcome(settings)
+
+
+async def test_both_preview_paths_render_html_and_keep_buttons_only_on_last_chunk():
+    from unittest.mock import AsyncMock
+
+    from yougile_bot import bot as bot_module
+    from yougile_bot.models import Candidate
+
+    for candidates in (
+        [],
+        [Candidate(task_id="existing", title="Похожая", reason="Та же проблема", comment="Комментарий")],
+    ):
+        description = "<p><strong>Проблема</strong></p><p>" + "Исходный контекст. " * 250 + "</p>"
+        proposal = Proposal(title="Новая задача", description=description, candidates=candidates)
+        text, keyboard = preview(proposal, "rid", "token")
+        bot = SimpleNamespace(send_message=AsyncMock())
+        await bot_module.send_preview(bot, 42, text, keyboard)
+        calls = bot.send_message.call_args_list
+        assert len(calls) > 1
+        assert all(call.kwargs["parse_mode"] == "HTML" for call in calls)
+        assert all(call.kwargs.get("reply_markup") is None for call in calls[:-1])
+        assert calls[-1].kwargs["reply_markup"] == keyboard
+        rendered = "".join(call.args[1] for call in calls)
+        assert "<b>Проблема</b>" in rendered
+        assert "&lt;p&gt;" not in rendered and "<p>" not in rendered
+        assert proposal.description == description

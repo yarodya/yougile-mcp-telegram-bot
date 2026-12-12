@@ -82,6 +82,17 @@ async def send_long(bot, chat_id, text, **last_kwargs):
         await bot.send_message(chat_id, text[start : start + 3500], **kwargs)
 
 
+async def send_preview(bot, chat_id, text, keyboard):
+    chunks = task_html_chunks(text)
+    for i, chunk in enumerate(chunks):
+        await bot.send_message(
+            chat_id,
+            chunk,
+            parse_mode="HTML",
+            reply_markup=keyboard if i == len(chunks) - 1 else None,
+        )
+
+
 async def run(settings):
     log.info(
         "Startup audio_enabled=%s model=%s",
@@ -368,17 +379,7 @@ async def run(settings):
                             text += "\n" + "\n".join(
                                 service.task_url(c.task_id, keys.get(c.task_id)) for c in proposal.candidates
                             )
-                        if proposal.candidates:
-                            await send_long(bot, row["chat_id"], text, reply_markup=keyboard)
-                        else:
-                            chunks = task_html_chunks(text)
-                            for i, chunk in enumerate(chunks):
-                                await bot.send_message(
-                                    row["chat_id"],
-                                    chunk,
-                                    parse_mode="HTML",
-                                    reply_markup=keyboard if i == len(chunks) - 1 else None,
-                                )
+                        await send_preview(bot, row["chat_id"], text, keyboard)
                     except Exception as exc:
                         log.warning(
                             "Planning failed for %s (%s) code=%s exit=%s",

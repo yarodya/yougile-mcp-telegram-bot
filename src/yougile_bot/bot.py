@@ -49,6 +49,12 @@ def preview(proposal, rid, token):
     else:
         text = f"Предлагаю создать задачу:\n\n{proposal.title}\n\n{proposal.description}"
         buttons = [[InlineKeyboardButton(text="Создать задачу", callback_data=f"confirm:{rid}:{token}:-1")]]
+    values = proposal.stickers.values()
+    text += "\n\nСтикеры новой задачи\n" + "\n".join(
+        f"{name} — {value or 'нужно уточнить'}" for name, value in values.items()
+    )
+    if not all(values.values()):
+        buttons[-1][0].text = "Уточнить стикеры новой задачи"
     buttons.append([InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{rid}:{token}")])
     return text, InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -78,7 +84,7 @@ def welcome(settings):
         "Скриншот: отправьте фото с описанием или сначала одно или несколько изображений, "
         "затем текст проблемы. Без текста сохраню фото и попрошу контекст. "
         "После создания задачи отправьте фото без подписи и выберите добавление к последней задаче; "
-        "покажу ссылку и попрошу подтвердить. Изображения появятся в чате задачи как проявление проблемы.\n\n"
+        "покажу ссылку и попрошу подтвердить. Изображения попадут в описание задачи в раздел «Проявление проблемы». Для сохранения качества отправляйте файл.\n\n"
         + audio
         + "\n\nОдна проблема — одно обращение. /status — ваши последние обращения и ссылки на задачи. "
         "/start — эта инструкция. Исходные сообщения и изображения сохраняются для обработки обращения."
@@ -230,7 +236,9 @@ async def run(settings):
                 ),
             )
             store.fail_image(message.chat.id, message.message_id)
-            await message.answer("Не удалось принять изображение. Попробуйте отправить как фото.")
+            await message.answer(
+                "Не удалось принять изображение. Пришлите фото или файл PNG, JPEG, WebP или GIF."
+            )
             return
         if queued:
             wake.set()
@@ -268,10 +276,10 @@ async def run(settings):
         if not row.get("target_task") or row["status"] != "awaiting_context":
             await callback.answer("Уже обработано или задача недоступна")
             return
-        store.save_proposal(rid, {}, "")
+        store.save_proposal(rid, {"destination": "description"}, "")
         token = store.get(rid)["proposal_token"]
         await callback.message.answer(
-            "Добавить сохранённые изображения как проявление проблемы в чат задачи?\n"
+            "Добавить сохранённые изображения в раздел «Проявление проблемы» в описании задачи в исходном качестве?\n"
             + service.task_url(row["target_task"]),
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -298,6 +306,9 @@ async def run(settings):
             await message.answer("Сократите обращение до 12 000 символов.")
             return
         waiting = store.latest(message.from_user.id, message.chat.id, "awaiting_context")
+        context = waiting["transcript"] if waiting else ""
+        if context and text:
+            text = context + "\nУточнение: " + text
         rid = store.accept_message(
             message,
             text,
@@ -340,7 +351,7 @@ async def run(settings):
             store.patch(rid, status="failed", error=error)
             await message.answer(error)
             return
-        store.patch(rid, status="queued", transcript=text, target_task=None)
+        store.patch(rid, status="queued", transcript=(context + "\n" + text).strip(), target_task=None)
         wake.set()
         await send_long(bot, message.chat.id, "Распознал:\n" + text)
 
@@ -377,7 +388,7 @@ async def run(settings):
         async with busy:
             result = await service.confirm(rid, callback.from_user.id, choice, token)
         row = store.get(rid)
-        if row and row["user_id"] == callback.from_user.id:
+        if row and row["user_id"] == callback.from_user.id and row["status"] != "proposed":
             with contextlib.suppress(Exception):
                 await callback.message.edit_reply_markup(reply_markup=None)
         await callback.message.answer(result)
@@ -394,6 +405,8 @@ async def run(settings):
                         proposal, digest = await planner.plan(row["id"], row["transcript"])
                         store.save_proposal(row["id"], proposal.model_dump(), digest)
                         text, keyboard = preview(proposal, row["id"], store.get(row["id"])["proposal_token"])
+                        if store.originals(row["id"]):
+                            text += "\nОригиналы изображений будут добавлены в описание выбранной задачи."
                         if proposal.candidates:
                             evidence = json.loads(store.get(row["id"])["evidence"])
                             keys = {

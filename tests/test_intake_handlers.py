@@ -106,3 +106,18 @@ async def test_photo_after_preview_requeues_original_context_and_invalidates_old
     assert row["status"] == "queued" and row["transcript"] == "Original context"
     assert len(store.images(rid)) == 1
     assert not store.claim(rid, 42, "proposed", "checking", token=token)
+
+
+async def test_clarification_keeps_original_text_and_images(handlers, store):
+    """При уточнении стикеров запрос и снимки остаются вместе."""
+    callbacks, _ = handlers
+    rid = store.add(42, 42, 10, "Не работает VPN")
+    store.add_image(rid, 10, "preview")
+    store.patch(rid, status="awaiting_context")
+    message = incoming(11)
+    message.text = "Источник — Родион"
+    await callbacks["intake"](message)
+    row = store.get(rid)
+    assert row["status"] == "queued"
+    assert row["transcript"] == "Не работает VPN\nУточнение: Источник — Родион"
+    assert store.images(rid) == ["preview"]

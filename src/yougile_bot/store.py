@@ -160,6 +160,15 @@ class Store:
         with self.connect() as db:
             db.execute("INSERT OR IGNORE INTO images VALUES (?,?,?)", (rid, message_id, data))
 
+    def originals(self, rid):
+        with self.connect() as db:
+            return [
+                self.path.parent / "images" / rid / f"{row[0]}.original"
+                for row in db.execute(
+                    "SELECT message_id FROM images WHERE request_id=? ORDER BY message_id", (rid,)
+                )
+            ]
+
     def images(self, rid):
         with self.connect() as db:
             return [

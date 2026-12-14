@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     audio_transcription_enabled: bool = False
     codex_model: str = ""
     yougile_mcp_url: str = "https://ru.yougile.com/data/ai/mcp"
+    yougile_rest_token: SecretStr = SecretStr("")
     yougile_mcp_token: SecretStr
     yougile_company_id: str = ""
     yougile_project_id: str = ""

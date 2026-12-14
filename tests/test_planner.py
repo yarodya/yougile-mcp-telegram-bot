@@ -27,6 +27,7 @@ if "TEST_EXPECT_IMAGES" in os.environ:
     assert [base64.b64encode(p.read_bytes()).decode() for p in image_paths] == json.loads(os.environ["TEST_EXPECT_IMAGES"])
     assert json.dumps(os.environ["TEST_EXPECT_REQUEST"], ensure_ascii=False) in prompt
 assert "question" not in json.loads(Path(sys.argv[sys.argv.index("--output-schema") + 1]).read_text())["properties"]
+assert "YOUGILE_REST_TOKEN" not in os.environ
 assert os.environ["DATA_DIR"]
 if config["forced_login_method"] == "api":
     assert os.environ["CODEX_API_KEY"] == "test"
@@ -41,8 +42,8 @@ rid = config["mcp_servers"]["yougile_readonly"]["args"][-1]
 rules, _ = load_rules(Path(os.environ["RULES_ROOT"]), os.environ["RULES_ENTRY"], os.environ["RULES_CONTEXT_FILES"])
 assert rules in prompt
 if scenario != "missing_inbox":
-    store.patch(rid, evidence=json.dumps({"complete": True, "tasks": [], "related": []}))
-proposal = {"title":"Новая задача", "description":"Проблема", "candidates":[]}
+    store.patch(rid, evidence=json.dumps({"complete": True, "tasks": [], "related": [],"catalog":{name:{"states":["npvpn"]} for name in ("Project","Parent","Источник")}}))
+proposal = {"title":"Новая задача", "description":"Проблема", "candidates":[], "stickers":{"project":"npvpn","parent":None,"source":None}}
 if scenario == "unknown_candidate":
     proposal["candidates"] = [{"task_id":"invented", "title":"x", "reason":"x", "comment":"x"}]
 output = Path(sys.argv[sys.argv.index("--output-last-message") + 1])

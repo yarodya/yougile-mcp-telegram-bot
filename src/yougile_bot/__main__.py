@@ -60,6 +60,14 @@ async def doctor(settings):
             api.arguments(names[operation], arguments)
         progress("MCP: schemas validated; reading all Inbox pages…")
         tasks = await api.inbox()
+        catalog = await api.catalog(tasks)
+        for sticker in catalog.values():
+            api.arguments(
+                "set_sticker",
+                {"id": "example-task-id", "stickerId": sticker["id"], "value": sticker["states"][0]},
+            )
+        if not settings.yougile_rest_token.get_secret_value().strip():
+            progress("YOUGILE_REST_TOKEN is missing. Image publication is disabled.")
         if tasks:
             progress("MCP: checking get_task_data on one Inbox task…")
             await api.task(tasks[0]["id"])

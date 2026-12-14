@@ -207,6 +207,52 @@ class Yougile:
             seen.add(token)
         raise ContractError("Inbox exceeds 100 pages; refusing an incomplete duplicate search")
 
+    async def pages(self, name, args, key):
+        cursor = None
+        for _ in range(100):
+            page = await self.call(name, {**args, "cursor": cursor})
+            for item in page[key]:
+                yield item
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return
+        raise ContractError("Incomplete board metadata")
+
+    async def catalog(self, tasks):
+        board = tasks[0]["raw"].get("boardId") if tasks else None
+        if not board:
+            async for project in self.pages(
+                "get_project_tree", {"id": self.s.yougile_project_id, "projectState": "active"}, "projects"
+            ):
+                if project["id"] == self.s.yougile_project_id:
+                    for item in project["boards"]:
+                        if any(c["id"] == self.s.yougile_inbox_id for c in item["columns"]):
+                            board = item["id"]
+        if not board:
+            raise ContractError("Inbox board missing")
+        required = {"Project", "Parent", "Источник"}
+        result = {}
+        async for sticker in self.pages("list_stickers", {"id": board}, "availableStickers"):
+            title = sticker["title"]
+            if title in required:
+                states = sticker["availableStates"]
+                if title in result or not isinstance(states, list) or not states:
+                    raise ContractError("Invalid sticker catalog")
+                result[title] = {"id": sticker["id"], "states": states}
+        if result.keys() != required or "set_sticker" not in self.tools:
+            raise ContractError("Required board stickers unavailable")
+        return result
+
+    async def set_stickers(self, task_id, stickers):
+        for sticker_id, value in stickers.items():
+            result = await self.call("set_sticker", {"id": task_id, "stickerId": sticker_id, "value": value})
+            if result.get("result") != "ok":
+                raise ContractError("Sticker write not acknowledged")
+        task = await self.task(task_id)
+        if any(task["raw"]["stickers"].get(k) != v for k, v in stickers.items()):
+            raise ContractError("Sticker readback mismatch")
+        return task
+
     def get_args(self, task_id):
         name = self.tool_name("get")
         args = {**self.s.mcp_get_extra, "id" if name == "get_task_data" else self.s.mcp_get_id_field: task_id}
@@ -257,18 +303,14 @@ class Yougile:
             self.s.mcp_create_description_field: description,
         }
 
-    async def comment(self, task_id, text, attachments=None):
+    async def comment(self, task_id, text):
         args = self.comment_args(task_id, text)
-        if attachments:
-            if self.tool_name("comment") != "send_chat_message":
-                raise ContractError("Attachments require send_chat_message")
-            args["attachmentUrls"] = attachments
         raw = await self.call(self.tool_name("comment"), args)
         if not isinstance(raw, dict) or not raw.get("messageId"):
             raise ContractError("MCP did not confirm the created comment messageId")
         return raw
 
-    async def create(self, title, description):
+    async def create(self, title, description, *, on_created=None):
         name = self.tool_name("create")
         raw = await self.call(name, self.create_args(title, description))
         if name == "manage_tasks":
@@ -281,8 +323,13 @@ class Yougile:
                 or raw.get("updatedTasks")
             ):
                 raise ContractError("MCP did not confirm exactly one newly created task")
+            if on_created:
+                on_created(ids[0])
             created = await self.task(ids[0])
-            if created["column_id"] != self.s.yougile_inbox_id:
+            if (
+                created["column_id"] != self.s.yougile_inbox_id
+                or created["project_id"] != self.s.yougile_project_id
+            ):
                 raise ContractError("Created task is outside the configured Inbox")
             return created
         if isinstance(raw, dict) and isinstance(raw.get("task"), dict):

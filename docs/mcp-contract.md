@@ -32,3 +32,16 @@ are removed and forced_login_method=chatgpt is set. In api_key mode, the configu
 OpenAI key is passed as CODEX_API_KEY. Device login, status and planning share the same
 /data/codex volume directory, with file-based credential storage. No developer account
 credentials are copied into the container. Audio API transcription is disabled by default.
+
+## NPVPN-2557
+
+- Read list_stickers on the Inbox board, including all availableStickers pages.
+  The board ID comes from Inbox records or the project tree for an empty Inbox.
+- Revalidate the catalog before creating a card. For each approved state call
+  set_sticker with the technical task ID, stickerId and value. Require result=ok
+  and check taskFullInfo.stickers after the writes. Parent is a sticker, independent
+  of parentTaskIds. Existing tasks retain their classification.
+- Only plain text goes to send_chat_message. Telegram originals use a separate
+  [YouGile REST API](https://ru.yougile.com/api/) key for POST /api-v2/upload-file
+  and GET/PUT /api-v2/tasks/{id}. Check the uploaded bytes without forwarding
+  credentials to the file host. PUT only the description and verify image sources.

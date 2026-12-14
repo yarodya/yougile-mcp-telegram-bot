@@ -3,7 +3,10 @@
 Approved scope: text / Telegram voice / audio → OpenAI transcription → server Codex CLI with the
 original mounted task-writing skill → official server MCP YouGile → proposal → explicit Telegram
 confirmation → create in Inbox OR one comment on a selected task → link.
-No web admin, Backlog scan, REST wrapper, automatic writes, VPS access during implementation,
+New cards require approved Project, Parent and Источник states from the board catalog.
+The writer verifies them via MCP. Only confirmed images use REST to upload originals and update
+the description. The planner receives previews and has no REST key.
+No web admin, Backlog scan, automatic writes, VPS access during implementation,
 commits/push without a separate request. Admin ID is configured, initial value set in the operator .env.
 
 Sources inspected: npvpn/telegram_bot task-writing SKILL.md, linked convention at f4fe91ef,

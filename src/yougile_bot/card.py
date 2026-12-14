@@ -1,0 +1,116 @@
+"""Publish Telegram originals into YouGile's HTML description after confirmation."""
+
+import asyncio
+import re
+from html import escape
+from html.parser import HTMLParser
+from urllib.parse import quote
+
+import httpx
+from PIL import Image
+
+
+class Description(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.headings = []
+        self.images = []
+        self.block = None
+        self.text = []
+        self.bold = False
+        self.lines = [0, *(m.end() for m in re.finditer("\n", html))]
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            self.images.append(dict(attrs).get("src") or "")
+        if tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
+            line, col = self.getpos()
+            self.block = self.lines[line - 1] + col
+            self.text = []
+            self.bold = tag != "p"
+        if tag in ("b", "strong"):
+            self.bold = True
+
+    def handle_data(self, data):
+        if self.block is not None:
+            self.text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6") and self.block is not None:
+            title = " ".join("".join(self.text).split()).casefold().rstrip(":.")
+            if title and (self.bold or title in ("проявление проблемы", "цель")):
+                self.headings.append((self.block, title))
+            self.block = None
+
+
+def insert_images(html, urls):
+    blocks = "".join(f'<p><img src="{escape(url, quote=True)}"></p>' for url in urls)
+    found = False
+    for offset, title in Description(html).headings:
+        if found:
+            return html[:offset] + blocks + html[offset:]
+        found = title == "проявление проблемы"
+    if not found:
+        blocks = "<p><strong>Проявление проблемы</strong></p>" + blocks
+    return html + blocks
+
+
+def original_file(path):
+    # The intake decoder already validated the file. Only serve raster formats inline.
+    with Image.open(path) as image:
+        kind = image.format
+    if kind not in {"PNG", "JPEG", "WEBP", "GIF"}:
+        raise ValueError("Unsupported inline image")
+    return (f"screen.{kind.lower()}", path.read_bytes(), Image.MIME[kind])
+
+
+async def publish_images(client, task_id, expected, paths, column_id):
+    endpoint = "tasks/" + quote(task_id, safe="")
+
+    async def description():
+        task = (await client.get(endpoint)).raise_for_status().json()
+        if (
+            task["id"] != task_id
+            or task.get("columnId") != column_id
+            or not isinstance(task["description"], str)
+        ):
+            raise ValueError("Unexpected task")
+        return task["description"]
+
+    if not paths:
+        raise ValueError("Missing original")
+    urls = []
+    for path in paths:
+        file = await asyncio.to_thread(original_file, path)
+        result = (await client.post("upload-file", files={"file": file})).raise_for_status().json()
+        url = result["url"]
+        if result.get("result") != "ok" or not url.startswith("/user-data/"):
+            raise ValueError("Upload not confirmed")
+        public_url = "https://yougile.com" + url
+        # The public file host must never receive the API bearer token.
+        request = client.build_request("GET", public_url)
+        request.headers.pop("authorization", None)
+        response = await client.send(request)
+        if response.raise_for_status().content != file[1]:
+            raise ValueError("Uploaded image differs from original")
+        urls.append(public_url)
+    current = await description()
+    if current != expected:
+        raise ValueError("Description changed during upload")
+    updated = insert_images(current, urls)
+    (await client.put(endpoint, json={"description": updated})).raise_for_status()
+    saved = Description(await description())
+    if any(url not in saved.images for url in urls):
+        raise ValueError("Image missing after update")
+
+
+async def attach_originals(settings, task, paths):
+    token = settings.yougile_rest_token.get_secret_value()
+    if not token:
+        raise ValueError("Missing YouGile REST key")
+    async with httpx.AsyncClient(
+        base_url="https://ru.yougile.com/api-v2/", headers={"Authorization": f"Bearer {token}"}, timeout=30
+    ) as client:
+        await publish_images(client, task["id"], task["description"], paths, task["column_id"])

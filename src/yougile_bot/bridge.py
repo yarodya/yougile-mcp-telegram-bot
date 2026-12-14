@@ -32,7 +32,8 @@ def run(request_id):
         """Read every page of Inbox, every author's titles and descriptions. No other column scan."""
         async with connection(s) as api:
             tasks = await api.inbox()
-        evidence = {"complete": True, "tasks": tasks, "related": []}
+            catalog = await api.catalog(tasks)
+        evidence = {"complete": True, "tasks": tasks, "related": [], "catalog": catalog}
         store.patch(request_id, evidence=json.dumps(evidence, ensure_ascii=False))
         return json.dumps(evidence, ensure_ascii=False)
 

@@ -22,7 +22,12 @@ def test_allowlist_and_private_chat(settings):
 
 
 def test_confirmation_contains_version_and_fits_telegram_limit():
-    p = Proposal(title="Title", description="Exact visible description", candidates=[])
+    p = Proposal(
+        stickers={"project": "npvpn", "parent": "Трафик", "source": "Родион"},
+        title="Title",
+        description="Exact visible description",
+        candidates=[],
+    )
     text, keyboard = preview(p, "a" * 20, "b" * 10)
     assert p.description in text
     button = keyboard.inline_keyboard[0][0]
@@ -40,6 +45,7 @@ def test_duplicate_preview_also_shows_independent_new_task():
     from yougile_bot.models import Candidate
 
     p = Proposal(
+        stickers={"project": "npvpn", "parent": "Трафик", "source": "Родион"},
         title="Original request draft",
         description="Original facts",
         candidates=[Candidate(task_id="a", title="Similar", reason="same", comment="Generated comment")],
@@ -72,7 +78,12 @@ async def test_both_preview_paths_render_html_and_keep_buttons_only_on_last_chun
         [Candidate(task_id="existing", title="Похожая", reason="Та же проблема", comment="Комментарий")],
     ):
         description = "<p><strong>Проблема</strong></p><p>" + "Исходный контекст. " * 250 + "</p>"
-        proposal = Proposal(title="Новая задача", description=description, candidates=candidates)
+        proposal = Proposal(
+            stickers={"project": "npvpn", "parent": "Трафик", "source": "Родион"},
+            title="Новая задача",
+            description=description,
+            candidates=candidates,
+        )
         text, keyboard = preview(proposal, "rid", "token")
         bot = SimpleNamespace(send_message=AsyncMock())
         await bot_module.send_preview(bot, 42, text, keyboard)
@@ -97,3 +108,17 @@ def test_public_planning_error_has_an_available_next_step():
         assert "/health" not in public and "doctor" not in public and "codex-login" not in public
     assert "/health" in planning_error(RuntimeError(), is_admin=True)
     assert "codex-login" in planning_error(OperationError("codex_auth"), is_admin=True)
+
+
+def test_preview_shows_classification_and_asks_for_source():
+    """Без источника кнопка явно предлагает уточнение."""
+    proposal = Proposal(
+        stickers={"project": "npvpn", "parent": "Трафик", "source": None},
+        title="Задача",
+        description="Описание",
+        candidates=[],
+    )
+    text, keyboard = preview(proposal, "rid", "token")
+    assert "Project — npvpn" in text and "Parent — Трафик" in text
+    assert "Источник — нужно уточнить" in text
+    assert "Уточнить" in keyboard.inline_keyboard[0][0].text

@@ -22,7 +22,13 @@ def config_header(settings):
 
 def environment(settings, base=None):
     env = dict(os.environ if base is None else base)
-    for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"):
+    for key in (
+        "YOUGILE_REST_TOKEN",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_BASE_URL",
+    ):
         env.pop(key, None)
     env["CODEX_HOME"] = str(home(settings))
     if settings.codex_auth_mode == "api_key":

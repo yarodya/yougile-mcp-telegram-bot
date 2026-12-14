@@ -10,12 +10,12 @@ from yougile_bot.planner import Planner
 from yougile_bot.store import Store
 
 
-def test_image_reencoded_without_metadata_within_mcp_limit():
+def test_planner_preview_preserves_legibility():
     data = io.BytesIO()
-    Image.new("RGB", (2000, 2000), "red").save(data, format="PNG")
+    Image.effect_noise((2000, 2000), 100).save(data, format="PNG")
     result = inline_image(data.getvalue())
     assert result.startswith("data:image/jpeg;name=")
-    assert len(base64.b64decode(result.split(",")[1])) <= 35000
+    assert Image.open(io.BytesIO(base64.b64decode(result.split(",")[1]))).size == (1600, 1600)
 
 
 def test_invalid_image_rejected():

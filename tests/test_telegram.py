@@ -53,12 +53,14 @@ def test_welcome_matches_audio_mode_and_explains_confirmation(settings):
     from yougile_bot.bot import welcome
 
     settings.audio_transcription_enabled = False
-    text = welcome(settings)
+    text = welcome(settings, internal=False)
     assert "сейчас не распознаю" in text
     assert "/status" in text and "До подтверждения" in text
-    assert "из исходного обращения" in text and "сначала" in text
+    assert "новую задачу по вашему обращению" in text and "сначала" in text
+    assert "похожие задачи" not in text
     settings.audio_transcription_enabled = True
-    assert "я распознаю речь" in welcome(settings)
+    assert "я распознаю речь" in welcome(settings, internal=True)
+    assert "похожие задачи" in welcome(settings, internal=True)
 
 
 async def test_both_preview_paths_render_html_and_keep_buttons_only_on_last_chunk():

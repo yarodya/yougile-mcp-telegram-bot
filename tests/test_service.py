@@ -39,8 +39,8 @@ class FakeMCP:
         return {"id": "new"}
 
 
-def arrange(settings, store, candidates=True):
-    rid = store.add(10001, 10001, 11, "Списали деньги, а VPN так и не заработал")
+def arrange(settings, store, candidates=True, *, user_id=10001):
+    rid = store.add(user_id, user_id, 11, "Списали деньги, а VPN так и не заработал")
     proposal = Proposal(
         title="Выдавать доступ после оплаты",
         description="Проблема и ожидаемый результат",
@@ -134,6 +134,40 @@ async def test_no_duplicate_creates_exact_preview(settings, store):
     result = await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     assert api.creations == [("Выдавать доступ после оплаты", "Проблема и ожидаемый результат")]
     assert "#new" in result
+
+
+async def test_public_confirmation_creates_exact_draft_without_reading_inbox(settings, store):
+    rid, api, service = arrange(settings, store, candidates=False, user_id=42)
+    store.patch(rid, evidence=None)
+
+    async def forbidden():
+        raise AssertionError("Public intake must not read the Inbox")
+
+    api.inbox = forbidden
+    token = store.get(rid)["proposal_token"]
+    assert "#new" in await service.confirm(rid, 42, -1, token)
+    assert api.creations == [("Выдавать доступ после оплаты", "Проблема и ожидаемый результат")]
+    assert service.can_attach(42, "new")
+    assert not service.can_attach(43, "new")
+
+
+async def test_public_confirmation_replans_old_draft_and_hides_internal_attachment(settings, store):
+    rid, api, service = arrange(settings, store, user_id=42)
+    token = store.get(rid)["proposal_token"]
+    await service.confirm(rid, 42, 0, token)
+    assert store.get(rid)["status"] == "queued"
+    assert not api.creations and not api.comments
+
+    store.save_proposal(rid, {}, "")
+    store.patch(rid, target_task="existing", transcript="Фото")
+    await service.confirm(rid, 42, -1, store.get(rid)["proposal_token"])
+    assert store.get(rid)["status"] == "awaiting_context"
+    assert not api.comments
+
+    store.patch(
+        rid, status="done", choice=-1, target_task="existing", result="https://example.test/#internal"
+    )
+    assert "#internal" not in service.user_status(store.get(rid))
 
 
 def test_restart_preserves_confirmation_and_marks_interrupted_write(settings, store):

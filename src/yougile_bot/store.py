@@ -203,6 +203,19 @@ class Store:
             row = db.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
             return dict(row) if row else None
 
+    def owns_created_task(self, user_id, task_id) -> bool:
+        # Image-only confirmations also use choice -1, but their saved proposal is empty.
+        with self.connect() as db:
+            return (
+                db.execute(
+                    """SELECT 1 FROM requests
+                WHERE user_id=? AND target_task=? AND choice=-1 AND result IS NOT NULL
+                AND json_type(proposal, '$.title')='text' LIMIT 1""",
+                    (user_id, task_id),
+                ).fetchone()
+                is not None
+            )
+
     def patch(self, rid, **fields):
         allowed = {
             "target_task",

@@ -34,7 +34,7 @@ def test_waiting_images_survive_restart_and_are_scoped(store):
     assert restarted.images(rid) == ["image"]
 
 
-async def test_planner_receives_image_and_original_context(settings, store, fake_codex, monkeypatch):
+async def test_planner_receives_image_and_original_context(settings, store, planning):
     rid = store.add(1, 1, 1, "Original request")
     data = io.BytesIO()
     Image.new("RGB", (40, 40), "red").save(data, format="PNG")
@@ -46,7 +46,10 @@ async def test_planner_receives_image_and_original_context(settings, store, fake
     store.add_image(rid, 2, second)
     other = store.add(2, 2, 2, "Other user's context")
     store.add_image(other, 3, "data:image/jpeg;name=other.jpg;base64,eA==")
-    monkeypatch.setenv("TEST_EXPECT_IMAGES", json.dumps([first.split(",", 1)[1], second.split(",", 1)[1]]))
-    monkeypatch.setenv("TEST_EXPECT_REQUEST", "Original request")
-    await Planner(settings, store).plan(rid, "Original request")
+    await Planner(settings, store, planning.connect).plan(rid, "Original request")
+    content = planning.requests[0]["input"][0]["content"]
+    assert json.loads(content[0]["text"])["request"] == "Original request"
+    assert [x["image_url"] for x in content[1:]] == [
+        "data:image/jpeg;base64," + v.split(",", 1)[1] for v in (first, second)
+    ]
     assert json.loads(store.get(rid)["evidence"])["complete"]

@@ -87,7 +87,7 @@ def arrange(settings, store, candidates=True):
 
 
 async def test_manual_card_voice_paraphrase_approved_one_comment(settings, store):
-    # Semantic selection belongs to Codex. This test starts at its validated matching proposal.
+    # Semantic selection belongs to the planner. This test starts at its validated matching proposal.
     rid, api, service = arrange(settings, store)
     result = await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
     await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])

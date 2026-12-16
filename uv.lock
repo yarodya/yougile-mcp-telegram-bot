@@ -1688,7 +1688,7 @@ requires-dist = [
     { name = "aiogram", specifier = ">=3.13,<4" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "mcp", specifier = ">=1.20,<2" },
-    { name = "openai", specifier = ">=1.60,<3" },
+    { name = "openai", specifier = ">=2.54,<3" },
     { name = "pillow", specifier = ">=11,<13" },
     { name = "pydantic-settings", specifier = ">=2.7,<3" },
 ]

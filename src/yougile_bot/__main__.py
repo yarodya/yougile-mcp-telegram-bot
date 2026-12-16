@@ -7,7 +7,6 @@ import time
 import httpx
 from jsonschema.exceptions import ValidationError as SchemaError
 
-from . import codex_auth
 from .errors import OperationError, error_leaves
 from .rules import load_rules
 from .settings import Settings
@@ -73,10 +72,7 @@ async def doctor(settings):
             await api.task(tasks[0]["id"])
         progress(f"MCP read OK: {len(tasks)} Inbox tasks. No writes performed.")
         progress("Write payloads passed schema validation; live writes were NOT tested.")
-        try:
-            progress(await codex_auth.status(settings))
-        except OperationError as error:
-            progress(str(error))
+        progress(f"OpenAI API model: {settings.openai_model}. No generation or billing check performed.")
 
 
 def diagnosis(error):
@@ -111,7 +107,7 @@ def main():
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["run", "doctor", "healthcheck", "codex-login", "codex-status"],
+        choices=["run", "doctor", "healthcheck"],
         default="run",
     )
     args = parser.parse_args()
@@ -121,11 +117,7 @@ def main():
         logging.getLogger(name).setLevel(logging.CRITICAL)
     try:
         settings = Settings()
-        if args.command == "codex-login":
-            codex_auth.login(settings)
-        elif args.command == "codex-status":
-            progress(asyncio.run(codex_auth.status(settings)))
-        elif args.command == "healthcheck":
+        if args.command == "healthcheck":
             stamp = float((settings.data_dir / "heartbeat").read_text())
             if time.time() - stamp > 45:
                 raise ValueError("Stale heartbeat")

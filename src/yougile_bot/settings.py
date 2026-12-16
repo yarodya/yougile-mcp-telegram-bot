@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,9 +12,9 @@ class Settings(BaseSettings):
     allowed_telegram_ids: str = ""
     openai_api_key: SecretStr = SecretStr("")
     transcription_model: str = "gpt-4o-mini-transcribe"
-    codex_auth_mode: Literal["chatgpt", "api_key"] = "chatgpt"
+    openai_project_id: str = ""
     audio_transcription_enabled: bool = False
-    codex_model: str = ""
+    openai_model: str = Field(default="gpt-5.4-mini", min_length=1)
     yougile_mcp_url: str = "https://ru.yougile.com/data/ai/mcp"
     yougile_rest_token: SecretStr = SecretStr("")
     yougile_mcp_token: SecretStr
@@ -45,7 +44,7 @@ class Settings(BaseSettings):
     rules_context_files: str = ""
     data_dir: Path = Path("data")
     mcp_timeout_seconds: float = Field(default=30, gt=0, le=300)
-    codex_timeout_seconds: int = 300
+    openai_timeout_seconds: int = Field(default=300, gt=0)
     max_audio_bytes: int = 19_000_000
     max_pending_requests: int = 50
 
@@ -69,13 +68,9 @@ class Settings(BaseSettings):
         }
 
     def ensure_configured(self, *, require_target=True):
-        required = [self.telegram_bot_token, self.yougile_mcp_token]
-        if self.codex_auth_mode == "api_key" or self.audio_transcription_enabled:
-            required.append(self.openai_api_key)
-        if any(not x.get_secret_value() for x in required):
-            raise ValueError(
-                "Fill Telegram/MCP tokens; API key is required only for api_key mode or enabled audio transcription"
-            )
+        required = [self.telegram_bot_token, self.yougile_mcp_token, self.openai_api_key]
+        if any(not x.get_secret_value().strip() for x in required):
+            raise ValueError("Fill TELEGRAM_BOT_TOKEN, YOUGILE_MCP_TOKEN and OPENAI_API_KEY")
         if require_target and not all([self.yougile_project_id, self.yougile_inbox_id]):
             raise ValueError("Fill YOUGILE_PROJECT_ID and YOUGILE_INBOX_ID")
         if not self.allowed_ids:

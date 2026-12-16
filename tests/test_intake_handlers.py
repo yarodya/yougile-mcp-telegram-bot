@@ -22,7 +22,10 @@ async def handlers(settings, store, monkeypatch):
     monkeypatch.setattr(bot_module, "Dispatcher", lambda: SimpleNamespace(include_router=routers.append))
     with pytest.raises(SetupComplete):
         await bot_module.run(settings)
-    return {h.callback.__name__: h.callback for h in routers[0].message.handlers}, bot
+    return {
+        h.callback.__name__: h.callback
+        for h in routers[0].message.handlers + routers[0].callback_query.handlers
+    }, bot
 
 
 def incoming(mid=1, *, photo=False):
@@ -156,3 +159,27 @@ async def test_forward_batch(handlers, store, monkeypatch):
     assert row["transcript"] == "1\n2\n3\n4"
     assert [p.read_bytes() for p in store.originals(row["id"])] == originals
     assert len(originals) == 2
+
+
+async def test_retry_after_quota_is_owner_only_and_once(handlers, store):
+    """Повтор не теряет фото и не затрагивает обращения в неопределённом состоянии."""
+    callbacks, _ = handlers
+    rid = store.add(42, 42, 1, "Текст")
+    store.add_image(rid, 1, "photo")
+    store.patch(rid, status="quota_limited", error="лимит")
+    message = incoming()
+    message.edit_reply_markup = AsyncMock()
+    callback = SimpleNamespace(
+        data=f"retry:{rid}", message=message, from_user=SimpleNamespace(id=43), answer=AsyncMock()
+    )
+    await callbacks["retry"](callback)
+    assert not store.pending()
+    callback.from_user = message.from_user
+    await callbacks["retry"](callback)
+    await callbacks["retry"](callback)
+    (queued,) = store.pending()
+    assert queued["error"] is None and queued["transcript"] == "Текст" and store.images(rid) == ["photo"]
+    message.edit_reply_markup.assert_awaited_once()
+    store.patch(rid, status="uncertain")
+    await callbacks["retry"](callback)
+    assert not store.pending()

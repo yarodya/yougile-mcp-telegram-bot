@@ -10,7 +10,6 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from . import codex_auth
 from .audio import transcribe
 from .errors import OperationError, api_failure
 from .formatting import task_html_chunks
@@ -163,12 +162,7 @@ async def run(settings):
         except Exception:
             await message.answer("Бот работает, MCP недоступен. Проверьте токен и doctor.")
             return
-        try:
-            auth = await codex_auth.status(settings)
-        except OperationError as error:
-            auth = str(error)
-        except Exception:
-            auth = "Не удалось проверить Codex. Выполните codex-status в контейнере."
+        auth = f"OpenAI API · {settings.openai_model} (квота не проверялась)"
         audio = "включено" if settings.audio_transcription_enabled else "отключено"
         await message.answer(
             f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}\nРаспознавание аудио: {audio}."
@@ -420,6 +414,25 @@ async def run(settings):
         wake.set()
         await send_long(bot, message.chat.id, "Распознал:\n" + text)
 
+    @router.callback_query(F.data.startswith("retry:"))
+    async def retry(callback):
+        if (
+            not callback.message
+            or callback.message.chat.type != "private"
+            or (not settings.public_intake and callback.from_user.id not in settings.allowed_ids)
+        ):
+            await callback.answer("Нет доступа", show_alert=True)
+            return
+        rid = callback.data.split(":", 1)[1]
+        if not store.retry_quota(
+            rid, callback.from_user.id, callback.message.chat.id, settings.max_pending_requests
+        ):
+            await callback.answer("Повтор недоступен или очередь заполнена.")
+            return
+        wake.set()
+        await callback.answer("Повторно подготовлю предложение.")
+        await callback.message.edit_reply_markup(reply_markup=None)
+
     @router.callback_query(F.data.startswith("cancel:"))
     async def cancel(callback):
         if not callback.message or not authorized(
@@ -449,7 +462,7 @@ async def run(settings):
             choice = int(choice)
         except (ValueError, TypeError):
             return
-        # Plans and writes share a lock: never rewrite Codex config during a live planning session.
+        # Serialize planning and confirmation against the same Inbox.
         async with busy:
             result = await service.confirm(rid, callback.from_user.id, choice, token)
         row = store.get(rid)
@@ -479,16 +492,33 @@ async def run(settings):
                         await send_preview(bot, row["chat_id"], text, keyboard)
                     except Exception as exc:
                         log.warning(
-                            "Planning failed for %s (%s) code=%s exit=%s",
+                            "Planning failed for %s (%s) code=%s",
                             row["id"],
                             type(exc).__name__,
                             exc.code if isinstance(exc, OperationError) else "planning_failed",
-                            exc.exit_code if isinstance(exc, OperationError) else None,
                         )
                         error = planning_error(exc, is_admin=row["user_id"] == settings.admin_telegram_id)
-                        store.patch(row["id"], status="failed", error=error)
+                        limited = isinstance(exc, OperationError) and exc.code in {
+                            "api_quota",
+                            "api_rate_limit",
+                            "planning_timeout",
+                            "api_network",
+                        }
+                        status = "quota_limited" if limited else "failed"
+                        store.patch(row["id"], status=status, error=error)
+                        keyboard = None
+                        if limited:
+                            keyboard = InlineKeyboardMarkup(
+                                inline_keyboard=[
+                                    [
+                                        InlineKeyboardButton(
+                                            text="🔄 Повторить подготовку", callback_data=f"retry:{row['id']}"
+                                        )
+                                    ]
+                                ]
+                            )
                         with contextlib.suppress(Exception):
-                            await bot.send_message(row["chat_id"], error)
+                            await bot.send_message(row["chat_id"], error, reply_markup=keyboard)
             await wake.wait()
 
     async def heartbeat():

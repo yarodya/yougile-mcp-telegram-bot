@@ -124,6 +124,22 @@ async def comment_batches(paths, urls):
     return batches
 
 
+async def verify_original(client, public_url, expected):
+    # Build public requests from scratch so neither hop inherits REST credentials.
+    response = await client.send(httpx.Request("GET", public_url), auth=None, follow_redirects=False)
+    if response.next_request is not None:
+        target = response.next_request.url
+        if (target.scheme, target.host, target.port) != (
+            "https",
+            "user-data.yougile.com",
+            None,
+        ) or target.userinfo:
+            raise ValueError("Unexpected file redirect")
+        response = await client.send(httpx.Request("GET", target), auth=None, follow_redirects=False)
+    if response.raise_for_status().content != expected:
+        raise ValueError("Uploaded image differs from original")
+
+
 async def publish_images(client, task_id, expected, paths, column_id, *, delivery=None):
     delivery = delivery or Delivery()
     endpoint = "tasks/" + quote(task_id, safe="")
@@ -149,13 +165,8 @@ async def publish_images(client, task_id, expected, paths, column_id, *, deliver
         if result.get("result") != "ok" or not url.startswith("/user-data/"):
             raise ValueError("Upload not confirmed")
         public_url = "https://yougile.com" + url
-        # The public file host must never receive the API bearer token.
         delivery.stage = "verify_bytes"
-        request = client.build_request("GET", public_url)
-        request.headers.pop("authorization", None)
-        response = await client.send(request)
-        if response.raise_for_status().content != file[1]:
-            raise ValueError("Uploaded image differs from original")
+        await verify_original(client, public_url, file[1])
         urls.append(public_url)
     delivery.stage = "read_description"
     current = await description()

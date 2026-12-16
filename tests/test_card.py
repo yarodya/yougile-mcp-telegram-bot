@@ -17,7 +17,9 @@ def test_insert_images_before_goal():
     assert result.replace(f'<p><img src="{URL}"></p>', "") == HTML
 
 
-@pytest.mark.parametrize("scenario", ["changed", "ok", "corrupt", "stripped", "misplaced"])
+@pytest.mark.parametrize(
+    "scenario", ["changed", "ok", "corrupt", "stripped", "misplaced", "redirect", "unsafe"]
+)
 async def test_upload_original_and_check_result(tmp_path, scenario):
     """При конкурентной правке запись запрещена, оригинал уходит без сжатия."""
     original = tmp_path / "1.original"
@@ -26,8 +28,14 @@ async def test_upload_original_and_check_result(tmp_path, scenario):
     writes = []
 
     def handle(req):
+        if req.url.host == "user-data.yougile.com":
+            assert "authorization" not in req.headers
+            return httpx.Response(200, content=data)
         if str(req.url) == URL:
             assert "authorization" not in req.headers
+            if scenario in ("redirect", "unsafe"):
+                host = "user-data.yougile.com" if scenario == "redirect" else "outside.example"
+                return httpx.Response(302, headers={"Location": f"https://{host}/abc/screen.png"})
             return httpx.Response(200, content=b"corrupt" if scenario == "corrupt" else data)
         if req.method == "POST":
             assert data in req.content
@@ -53,7 +61,7 @@ async def test_upload_original_and_check_result(tmp_path, scenario):
         transport=httpx.MockTransport(handle),
         base_url="https://yougile.com/api-v2/",
     ) as client:
-        if scenario != "ok":
+        if scenario not in ("ok", "redirect"):
             with pytest.raises(ValueError):
                 await publish_images(client, "task", HTML, [original], "inbox")
             assert len(writes) == int(scenario in ("stripped", "misplaced"))

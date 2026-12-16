@@ -424,7 +424,7 @@ async def run(settings):
             await callback.answer("Нет доступа", show_alert=True)
             return
         rid = callback.data.split(":", 1)[1]
-        if not store.retry_quota(
+        if not store.retry_planning(
             rid, callback.from_user.id, callback.message.chat.id, settings.max_pending_requests
         ):
             await callback.answer("Повтор недоступен или очередь заполнена.")
@@ -498,16 +498,20 @@ async def run(settings):
                             exc.code if isinstance(exc, OperationError) else "planning_failed",
                         )
                         error = planning_error(exc, is_admin=row["user_id"] == settings.admin_telegram_id)
-                        limited = isinstance(exc, OperationError) and exc.code in {
+                        retryable = isinstance(exc, OperationError) and exc.code in {
                             "api_quota",
                             "api_rate_limit",
                             "planning_timeout",
                             "api_network",
+                            "planning_incomplete",
+                            "planning_failed",
+                            "unknown_candidate",
+                            "duplicate_candidate",
                         }
-                        status = "quota_limited" if limited else "failed"
+                        status = "planning_retryable" if retryable else "failed"
                         store.patch(row["id"], status=status, error=error)
                         keyboard = None
-                        if limited:
+                        if retryable:
                             keyboard = InlineKeyboardMarkup(
                                 inline_keyboard=[
                                     [

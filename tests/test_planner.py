@@ -13,6 +13,9 @@ async def test_direct_api_contract(settings, store, planning):
     (request,) = planning.requests
     assert request["store"] is False and "tools" not in request
     assert request["text"]["format"]["strict"] is True
+    schema = request["text"]["format"]["schema"]
+    fields = schema["$defs"]["AllowedCandidate"]["properties"]
+    assert fields["task_id"]["enum"] == ["one", "two"]
     assert "Original test rules" in request["instructions"]
     assert "private" not in json.dumps(request)
     assert result.stickers.project == "Project"

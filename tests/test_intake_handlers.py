@@ -166,7 +166,7 @@ async def test_retry_after_quota_is_owner_only_and_once(handlers, store):
     callbacks, _ = handlers
     rid = store.add(42, 42, 1, "Текст")
     store.add_image(rid, 1, "photo")
-    store.patch(rid, status="quota_limited", error="лимит")
+    store.patch(rid, status="planning_retryable", error="лимит")
     message = incoming()
     message.edit_reply_markup = AsyncMock()
     callback = SimpleNamespace(

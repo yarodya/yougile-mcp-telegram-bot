@@ -249,7 +249,7 @@ class Store:
                 ).rowcount
             )
 
-    def retry_quota(self, rid, user_id, chat_id, limit):
+    def retry_planning(self, rid, user_id, chat_id, limit):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT count(*) FROM requests WHERE status='queued'").fetchone()[0] >= limit:
@@ -257,7 +257,7 @@ class Store:
             return bool(
                 db.execute(
                     """UPDATE requests SET status='queued',error=NULL,updated=?
-                   WHERE id=? AND user_id=? AND chat_id=? AND status='quota_limited'
+                   WHERE id=? AND user_id=? AND chat_id=? AND status='planning_retryable'
                    AND target_task IS NULL AND result IS NULL""",
                     (time.time(), rid, user_id, chat_id),
                 ).rowcount

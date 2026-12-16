@@ -5,10 +5,10 @@ import json
 import re
 
 from openai import APITimeoutError, AsyncOpenAI, OpenAIError
-from pydantic import ValidationError
+from pydantic import Field, ValidationError, create_model
 
 from .errors import OperationError, api_failure
-from .models import Proposal
+from .models import Candidate, Proposal
 from .rules import load_rules
 from .yougile import connection
 
@@ -41,6 +41,23 @@ def related_ids(tasks):
             if isinstance(link, str) and link and link not in known:
                 known.add(link)
                 yield link
+
+
+def proposal_schema(task_ids):
+    """Restrict generated IDs to the snapshot, retaining local checks for every response."""
+    if not task_ids:
+        return create_model(
+            "EmptyInboxProposal", __base__=Proposal, candidates=(list[Candidate], Field(max_length=0))
+        )
+    # Bound schema size for large boards. Local validation still applies.
+    if len(task_ids) > 200:
+        return Proposal
+    candidate = create_model(
+        "AllowedCandidate",
+        __base__=Candidate,
+        task_id=(str, Field(json_schema_extra={"enum": sorted(task_ids)})),
+    )
+    return create_model("InboxProposal", __base__=Proposal, candidates=(list[candidate], Field(max_length=5)))
 
 
 class Planner:
@@ -110,14 +127,16 @@ class Planner:
                 store=False,
                 instructions=INSTRUCTIONS + "\nTask-writing rules:\n" + rules,
                 input=[{"role": "user", "content": content}],
-                text_format=Proposal,
+                text_format=proposal_schema(seen),
             )
         proposal = result.output_parsed
         if result.status != "completed" or proposal is None:
-            raise OperationError("planning_failed")
+            raise OperationError("planning_incomplete")
         ids = [c.task_id for c in proposal.candidates]
-        if not set(ids) <= seen or len(set(ids)) != len(ids):
-            raise OperationError("planning_failed")
+        if not set(ids) <= seen:
+            raise OperationError("unknown_candidate")
+        if len(set(ids)) != len(ids):
+            raise OperationError("duplicate_candidate")
         if load_rules(*rules_args)[1] != digest:
             raise ValueError("Rules changed while planning")
         proposal.stickers.infer_missing(catalog)

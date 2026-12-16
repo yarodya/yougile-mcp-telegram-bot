@@ -27,8 +27,21 @@ No OAuth credentials were copied into the bot. Production still uses its separat
 YOUGILE_MCP_TOKEN. The app-server protocol was used only as a local authenticated test client;
 it is not a new runtime dependency of the Telegram bot.
 
-Codex has explicit chatgpt and api_key modes. In chatgpt mode, API credential variables
-are removed and forced_login_method=chatgpt is set. In api_key mode, the configured
-OpenAI key is passed as CODEX_API_KEY. Device login, status and planning share the same
-/data/codex volume directory, with file-based credential storage. No developer account
-credentials are copied into the container. Audio API transcription is disabled by default.
+The application reads YouGile directly. OpenAI Responses API receives no MCP
+credentials or tool access. Only the confirmation service can write to YouGile.
+
+## NPVPN-2557
+
+- Read list_stickers on the Inbox board, including all availableStickers pages.
+  The board ID comes from Inbox records or the project tree for an empty Inbox.
+- Revalidate the catalog before creating a card. For each approved state call
+  set_sticker with the technical task ID, stickerId and value. Require result=ok
+  and check taskFullInfo.stickers after the writes. Parent is a sticker, independent
+  of parentTaskIds. Existing tasks retain their classification.
+- Telegram originals first use a separate
+  [YouGile REST API](https://ru.yougile.com/api/) key for POST /api-v2/upload-file
+  and GET/PUT /api-v2/tasks/{id}. Check the uploaded bytes without forwarding
+  credentials to the file host. PUT only the description and verify image sources.
+- If description delivery fails, recheck the project and send_chat_message with
+  attachmentUrls for the same task. Reuse verified URLs or batch inline originals
+  within the tool limit. Require messageId for each batch. Never retry task creation.

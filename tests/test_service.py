@@ -2,6 +2,8 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 
+import pytest
+
 from yougile_bot.models import Candidate, Proposal
 from yougile_bot.service import Service
 
@@ -351,3 +353,19 @@ async def test_create_readback_timeout_keeps_technical_link(settings, store):
     result = await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     assert "#technical-id" in result
     assert store.get(rid)["status"] == "uncertain"
+
+
+@pytest.mark.parametrize(("column", "complete"), [("inbox", True), ("review", False)])
+async def test_candidate_changed_before_confirmation(settings, store, column, complete):
+    """Если задачу успели выполнить или переместить, запрашиваем повторный выбор."""
+    from unittest.mock import AsyncMock
+
+    rid, api, service = arrange(settings, store)
+    evidence = json.loads(store.get(rid)["evidence"])
+    evidence["tasks"][0]["raw"]["complete"] = False
+    store.patch(rid, evidence=json.dumps(evidence))
+    api.tasks = evidence["tasks"]
+    api.task = AsyncMock(return_value={**TASK, "column_id": column, "raw": {"complete": complete}})
+    await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
+    assert not api.comments
+    assert store.get(rid)["status"] == "queued"

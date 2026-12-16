@@ -33,12 +33,15 @@ def authorized(message, settings):
     )
 
 
-def preview(proposal, rid, token):
+def preview(proposal, rid, token, details=None):
     if proposal.candidates:
         text = "Нашёл похожие задачи. Выберите дополнение:\n\n"
         buttons = []
         for i, c in enumerate(proposal.candidates):
-            text += f"{i + 1}. {c.title}\nПочему: {c.reason}\nКомментарий:\n{c.comment}\n\n"
+            text += f"{i + 1}. {c.title}\n"
+            if details is not None:
+                text += details[c.task_id] + "\n"
+            text += f"Почему: {c.reason}\nКомментарий:\n{c.comment}\n\n"
             buttons.append(
                 [InlineKeyboardButton(text=f"Дополнить №{i + 1}", callback_data=f"confirm:{rid}:{token}:{i}")]
             )
@@ -468,17 +471,13 @@ async def run(settings):
                     try:
                         proposal, digest = await planner.plan(row["id"], row["transcript"])
                         store.save_proposal(row["id"], proposal.model_dump(), digest)
-                        text, keyboard = preview(proposal, row["id"], store.get(row["id"])["proposal_token"])
+                        saved = store.get(row["id"])
+                        details = None
+                        if proposal.candidates:
+                            details = service.candidate_details(json.loads(saved["evidence"]))
+                        text, keyboard = preview(proposal, row["id"], saved["proposal_token"], details)
                         if store.originals(row["id"]):
                             text += "\nОригиналы изображений будут добавлены в описание выбранной задачи."
-                        if proposal.candidates:
-                            evidence = json.loads(store.get(row["id"])["evidence"])
-                            keys = {
-                                t["id"]: t.get("task_key") for t in evidence["tasks"] + evidence["related"]
-                            }
-                            text += "\n" + "\n".join(
-                                service.task_url(c.task_id, keys.get(c.task_id)) for c in proposal.candidates
-                            )
                         await send_preview(bot, row["chat_id"], text, keyboard)
                     except Exception as exc:
                         log.warning(

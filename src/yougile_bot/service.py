@@ -19,6 +19,21 @@ class Service:
     def task_url(self, task_id, task_key=None):
         return self.s.yougile_team_url + "#" + quote(task_key or task_id, safe="")
 
+    def candidate_details(self, evidence):
+        details = {}
+        for task in evidence["tasks"] + evidence["related"]:
+            raw = task["raw"]
+            column = raw.get("columnTitle")
+            if not column and task["column_id"] == self.s.yougile_inbox_id:
+                column = "Inbox"
+            complete = raw.get("complete")
+            status = "неизвестен"
+            if isinstance(complete, bool):
+                status = "выполнена" if complete else "не выполнена"
+            url = self.task_url(task["id"], task.get("task_key"))
+            details[task["id"]] = f"Колонка: {column or 'неизвестна'}\nСтатус: {status}\n{url}"
+        return details
+
     async def confirm(self, rid, user_id, choice, token):
         row = self.store.get(rid)
         if not row or row["user_id"] != user_id:
@@ -67,7 +82,11 @@ class Service:
                     )
                     actual = await api.task(candidate.task_id)
                     self.check_project(actual)
-                    if fingerprint([known]) != fingerprint([actual]):
+                    if (
+                        fingerprint([known]) != fingerprint([actual])
+                        or known["column_id"] != actual["column_id"]
+                        or known["raw"].get("complete") != actual["raw"].get("complete")
+                    ):
                         self.store.patch(rid, status="queued", error=None)
                         return "Карточка изменилась. Подготовлю новое предложение."
                 if choice == -1:

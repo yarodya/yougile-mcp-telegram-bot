@@ -122,3 +122,35 @@ def test_preview_shows_classification_and_asks_for_source():
     assert "Project — npvpn" in text and "Parent — Трафик" in text
     assert "Источник — нужно уточнить" in text
     assert "Уточнить" in keyboard.inline_keyboard[0][0].text
+
+
+def test_candidate_locations_follow_proposal_order(settings):
+    """Колонка, статус и ссылка относятся к своему варианту, включая связанные задачи."""
+    from yougile_bot.models import Candidate
+    from yougile_bot.service import Service
+
+    evidence = {
+        "tasks": [{"id": "a", "task_key": "NPVPN-1", "column_id": "inbox", "raw": {"complete": False}}],
+        "related": [
+            {
+                "id": "b",
+                "task_key": "NPVPN-2",
+                "column_id": "review",
+                "raw": {"columnTitle": "Code review", "complete": True},
+            },
+            {"id": "c", "column_id": "other", "raw": {}},
+        ],
+    }
+    proposal = Proposal(
+        stickers={"project": "npvpn", "parent": "Трафик", "source": "Родион"},
+        title="Новая задача",
+        description="Описание",
+        candidates=[Candidate(task_id=k, title=k, reason="совпадение", comment="текст") for k in "bac"],
+    )
+    details = Service(settings, None).candidate_details(evidence)
+    text, _ = preview(proposal, "rid", "token", details)
+    first, rest = text.split("2. a\n")
+    second, third = rest.split("3. c\n")
+    assert "Колонка: Code review" in first and "Статус: выполнена" in first and "#NPVPN-2" in first
+    assert "Колонка: Inbox" in second and "Статус: не выполнена" in second and "#NPVPN-1" in second
+    assert "Колонка: неизвестна" in third and "Статус: неизвестен" in third

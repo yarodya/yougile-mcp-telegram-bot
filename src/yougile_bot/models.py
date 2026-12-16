@@ -15,6 +15,18 @@ class Stickers(BaseModel):
     parent: str | None
     source: str | None
 
+    def infer_missing(self, catalog):
+        """Keep the planner's classification when valid, including in saved drafts."""
+        for field, name, default in (
+            ("project", "Project", "npvpn"),
+            ("parent", "Parent", "Улучшения UX"),
+            ("source", "Источник", "Команда"),
+        ):
+            states = catalog[name]["states"]
+            value = (getattr(self, field) or "").strip().casefold()
+            choices = {state.casefold(): state for state in states}
+            setattr(self, field, choices.get(value, choices.get(default.casefold(), states[0])))
+
     def values(self):
         return {"Project": self.project, "Parent": self.parent, "Источник": self.source}
 

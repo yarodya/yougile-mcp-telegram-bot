@@ -8,7 +8,7 @@ import httpx
 from jsonschema.exceptions import ValidationError as SchemaError
 
 from . import codex_auth
-from .errors import OperationError
+from .errors import OperationError, error_leaves
 from .rules import load_rules
 from .settings import Settings
 from .yougile import ContractError, connection
@@ -77,12 +77,6 @@ async def doctor(settings):
             progress(await codex_auth.status(settings))
         except OperationError as error:
             progress(str(error))
-
-
-def error_leaves(error):
-    if isinstance(error, BaseExceptionGroup):
-        return [item for child in error.exceptions for item in error_leaves(child)]
-    return [error]
 
 
 def diagnosis(error):

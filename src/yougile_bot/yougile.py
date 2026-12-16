@@ -303,6 +303,15 @@ class Yougile:
             self.s.mcp_create_description_field: description,
         }
 
+    async def image_comment(self, task_id, files):
+        if self.tool_name("comment") != "send_chat_message" or not 1 <= len(files) <= 10:
+            raise ContractError("Image comments unavailable")
+        args = self.comment_args(task_id, "Проявление проблемы")
+        args["attachmentUrls"] = files
+        result = await self.call("send_chat_message", args)
+        if not isinstance(result, dict) or not result.get("messageId"):
+            raise ContractError("Image comment not confirmed")
+
     async def comment(self, task_id, text):
         args = self.comment_args(task_id, text)
         raw = await self.call(self.tool_name("comment"), args)

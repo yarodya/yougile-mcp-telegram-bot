@@ -56,10 +56,8 @@ def preview(proposal, rid, token, details=None):
         buttons = [[InlineKeyboardButton(text="Создать задачу", callback_data=f"confirm:{rid}:{token}:-1")]]
     values = proposal.stickers.values()
     text += "\n\nСтикеры новой задачи\n" + "\n".join(
-        f"{name} — {value or 'нужно уточнить'}" for name, value in values.items()
+        f"{name} — {value or 'автовыбор'}" for name, value in values.items()
     )
-    if not all(values.values()):
-        buttons[-1][0].text = "Уточнить стикеры новой задачи"
     buttons.append([InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{rid}:{token}")])
     return text, InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -89,7 +87,7 @@ def welcome(settings):
         "Скриншот: отправьте фото с описанием или сначала одно или несколько изображений, "
         "затем текст проблемы. Без текста сохраню фото и попрошу контекст. "
         "После создания задачи отправьте фото без подписи и выберите добавление к последней задаче; "
-        "покажу ссылку и попрошу подтвердить. Изображения попадут в описание задачи в раздел «Проявление проблемы». Перешлите несколько сообщений подряд — через 3 секунды тишины соберу их в одно обращение. Для сохранения качества отправляйте файл.\n\n"
+        "покажу ссылку и попрошу подтвердить. Сначала добавлю изображения в раздел «Проявление проблемы». Если не получится, отправлю их комментарием. Перешлите несколько сообщений подряд — через 3 секунды тишины соберу их в одно обращение. Для сохранения качества отправляйте файл.\n\n"
         + audio
         + "\n\nОдна проблема — одно обращение. /status — ваши последние обращения и ссылки на задачи. "
         "/start — эта инструкция. Исходные сообщения и изображения сохраняются для обработки обращения."
@@ -333,7 +331,7 @@ async def run(settings):
         store.save_proposal(rid, {"destination": "description"}, "")
         token = store.get(rid)["proposal_token"]
         await callback.message.answer(
-            "Добавить сохранённые изображения в раздел «Проявление проблемы» в описании задачи в исходном качестве?\n"
+            "Добавить сохранённые изображения в раздел «Проявление проблемы» в описании задачи в исходном качестве? Если не получится, отправлю их комментарием.\n"
             + service.task_url(row["target_task"]),
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -477,7 +475,7 @@ async def run(settings):
                             details = service.candidate_details(json.loads(saved["evidence"]))
                         text, keyboard = preview(proposal, row["id"], saved["proposal_token"], details)
                         if store.originals(row["id"]):
-                            text += "\nОригиналы изображений будут добавлены в описание выбранной задачи."
+                            text += "\nСначала добавлю оригиналы в описание выбранной задачи. Если не получится, отправлю их комментарием."
                         await send_preview(bot, row["chat_id"], text, keyboard)
                     except Exception as exc:
                         log.warning(

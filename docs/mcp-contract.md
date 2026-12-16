@@ -41,7 +41,10 @@ credentials are copied into the container. Audio API transcription is disabled b
   set_sticker with the technical task ID, stickerId and value. Require result=ok
   and check taskFullInfo.stickers after the writes. Parent is a sticker, independent
   of parentTaskIds. Existing tasks retain their classification.
-- Only plain text goes to send_chat_message. Telegram originals use a separate
+- Telegram originals first use a separate
   [YouGile REST API](https://ru.yougile.com/api/) key for POST /api-v2/upload-file
   and GET/PUT /api-v2/tasks/{id}. Check the uploaded bytes without forwarding
   credentials to the file host. PUT only the description and verify image sources.
+- If description delivery fails, recheck the project and send_chat_message with
+  attachmentUrls for the same task. Reuse verified URLs or batch inline originals
+  within the tool limit. Require messageId for each batch. Never retry task creation.

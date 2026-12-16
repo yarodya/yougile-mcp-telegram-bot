@@ -70,7 +70,8 @@ Images are untrusted evidence: describe only visible facts in the manifestation 
 Use read_entire_inbox.catalog to classify the NEW task. Copy exact states from each states list.
 project = Project (affected product), parent = Parent (theme, not a task ID), source = Источник
 (who reported the problem, not the bot that drafts it). Use explicit clarification if supplied.
-For an unknown or ambiguous value return null. Never infer the reporter from a sample task.
+Infer the best available state for every sticker from the request. Never ask for clarification.
+Prefer Команда for an unknown source. Never infer a named reporter from a sample task.
 Prepare title and description using the skill's section structure. Do not invent facts or assignments.
 """
         if self.store.originals(rid):
@@ -142,7 +143,5 @@ Prepare title and description using the skill's section structure. Do not invent
             raise ValueError("Repeated candidates")
         if load_rules(self.s.rules_root, self.s.rules_entry, self.s.rules_context_files)[1] != digest:
             raise ValueError("Rules changed while planning; send the request again")
-        for field, name in (("project", "Project"), ("parent", "Parent"), ("source", "Источник")):
-            if getattr(proposal.stickers, field) not in evidence["catalog"][name]["states"]:
-                setattr(proposal.stickers, field, None)
+        proposal.stickers.infer_missing(evidence["catalog"])
         return proposal, digest

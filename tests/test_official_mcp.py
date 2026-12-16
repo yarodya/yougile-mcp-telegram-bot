@@ -280,3 +280,15 @@ async def test_board_stickers_checked_after_write(api, missing):
     assert [c.args[1] for c in api.session.call_tool.call_args_list if c.args[0] == "set_sticker"] == [
         {"id": "technical-id", "stickerId": k, "value": v} for k, v in selected.items()
     ]
+
+
+async def test_image_comment_requires_message_id(api):
+    """Резервное сообщение передаёт файлы по схеме MCP и требует подтверждения."""
+    urls = ["https://yougile.com/user-data/one.png", "https://yougile.com/user-data/two.jpg"]
+    api.session.call_tool.side_effect = [response({"messageId": "ok"}), response({})]
+    await api.image_comment("technical-id", urls)
+    name, args = api.session.call_tool.await_args.args
+    assert name == "send_chat_message"
+    assert args["chatId"] == "technical-id" and args["attachmentUrls"] == urls
+    with pytest.raises(ContractError):
+        await api.image_comment("technical-id", urls)

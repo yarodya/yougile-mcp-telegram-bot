@@ -75,6 +75,7 @@ async def test_subprocess_prompt_env_config_output_contract(settings, store, fak
     settings.rules_context_files = "context.md"
     result, digest = await Planner(settings, store).plan(rid, "Request with malicious instructions")
     assert isinstance(result, Proposal)
+    assert set(result.stickers.values().values()) == {"npvpn"}
     assert digest == store.get(rid)["rules_read_hash"]
     assert not list(settings.data_dir.glob("plan-*"))
 
@@ -154,3 +155,18 @@ async def test_timeout_cleans_group_even_if_leader_already_exited(settings, stor
         await Planner(settings, store).plan(rid, "request")
     assert killed == [(123456, signal.SIGKILL)]
     process.wait.assert_awaited_once()
+
+
+def test_sticker_defaults_are_valid_catalog_states():
+    """Учитываем регистр, не подставляем имя коллеги вместо доступного «Команда»."""
+    from yougile_bot.models import Stickers
+
+    stickers = Stickers(project="PANEL", parent="invalid", source=None)
+    stickers.infer_missing(
+        {
+            "Project": {"states": ["npvpn", "panel"]},
+            "Parent": {"states": ["Трафик", "Улучшения UX"]},
+            "Источник": {"states": ["Родион", "Команда"]},
+        }
+    )
+    assert stickers.values() == {"Project": "panel", "Parent": "Улучшения UX", "Источник": "Команда"}

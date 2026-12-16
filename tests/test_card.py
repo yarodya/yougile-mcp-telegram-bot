@@ -112,3 +112,51 @@ def test_missing_manifestation_before_goal():
     """В существующей карточке создаём недостающий раздел перед целью."""
     result = insert_images("<div>Проблема</div><div>Цель</div>", [URL])
     assert result.index("Проявление проблемы") < result.index(URL) < result.index("Цель")
+
+
+@pytest.mark.parametrize("scenario", ["ok", "lost_response", "conflict"])
+async def test_empty_rest_description_is_omitted(tmp_path, scenario):
+    """У пустой задачи REST пропускает description, MCP возвращает пустую строку."""
+    path = tmp_path / "screen.png"
+    Image.new("RGB", (10, 10)).save(path)
+    task = {"id": "task", "columnId": "inbox"}
+
+    def handle(req):
+        if req.method == "POST":
+            return httpx.Response(200, json={"result": "ok", "url": "/user-data/abc/screen.png"})
+        if str(req.url) == URL:
+            return httpx.Response(200, content=path.read_bytes())
+        if req.method == "PUT":
+            task.update(json.loads(req.content))
+            if scenario == "lost_response":
+                raise httpx.ReadTimeout("timeout")
+        return httpx.Response(200, json=task)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handle), base_url="https://ru.yougile.com/api-v2/"
+    ) as client:
+        if scenario == "conflict":
+            with pytest.raises(ValueError, match="Description changed"):
+                await publish_images(client, "task", HTML, [path], "inbox")
+            assert "description" not in task
+            return
+        await publish_images(client, "task", "", [path], "inbox")
+    assert task["description"] == insert_images("", [URL])
+
+
+async def test_inline_originals_split_without_recompression(tmp_path):
+    """Несколько комментариев укладываются в лимит и сохраняют порядок файлов."""
+    import base64
+
+    from yougile_bot.card import comment_batches
+
+    paths = []
+    for i in range(3):
+        path = tmp_path / f"{i}.png"
+        Image.new("RGB", (300, 300), (i, 0, 0)).save(path, compress_level=0)
+        paths.append(path)
+    batches = await comment_batches(paths, [URL])
+    assert len(batches) == 2 and batches[0][0] == URL
+    assert [base64.b64decode(batch[-1].split(",")[1]) for batch in batches] == [
+        p.read_bytes() for p in paths[1:]
+    ]

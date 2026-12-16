@@ -1,7 +1,10 @@
 """Publish Telegram originals into YouGile's HTML description after confirmation."""
 
 import asyncio
+import base64
+import logging
 import re
+from dataclasses import dataclass, field
 from html import escape
 from html.parser import HTMLParser
 from urllib.parse import quote
@@ -86,41 +89,89 @@ def original_file(path):
     return (f"screen.{kind.lower()}", path.read_bytes(), Image.MIME[kind])
 
 
-async def publish_images(client, task_id, expected, paths, column_id):
+@dataclass
+class Delivery:
+    stage: str = "open"
+    urls: list[str] = field(default_factory=list)
+
+
+class DescriptionFailure(Exception):
+    def __init__(self, delivery):
+        super().__init__(delivery.stage)
+        self.delivery = delivery
+
+
+async def comment_batches(paths, urls):
+    """Reuse verified downloads. MCP limits total inline data per message."""
+    batches = []
+    batch = list(urls)
+    size = 0
+    for path in paths[len(urls) :]:
+        name, data, mime = await asyncio.to_thread(original_file, path)
+        inline = f"data:{mime};name={name};base64," + base64.b64encode(data).decode()
+        if len(inline) > 512_000:
+            raise ValueError("Original exceeds MCP inline limit")
+        if size + len(inline) > 512_000:
+            batches.append(batch)
+            batch = []
+            size = 0
+        batch.append(inline)
+        size += len(inline)
+    if batch:
+        batches.append(batch)
+    if not batches:
+        raise ValueError("No images to send")
+    return batches
+
+
+async def publish_images(client, task_id, expected, paths, column_id, *, delivery=None):
+    delivery = delivery or Delivery()
     endpoint = "tasks/" + quote(task_id, safe="")
 
     async def description():
         task = (await client.get(endpoint)).raise_for_status().json()
-        if (
-            task["id"] != task_id
-            or task.get("columnId") != column_id
-            or not isinstance(task["description"], str)
-        ):
+        # REST omits the field for an empty card. A non-empty MCP snapshot still
+        # fails the equality check below, so missing data cannot erase it.
+        html = task.get("description", "")
+        if task["id"] != task_id or task.get("columnId") != column_id or not isinstance(html, str):
             raise ValueError("Unexpected task")
-        return task["description"]
+        return html
 
     if not paths:
         raise ValueError("Missing original")
-    urls = []
+    urls = delivery.urls
     for path in paths:
+        delivery.stage = "original"
         file = await asyncio.to_thread(original_file, path)
+        delivery.stage = "upload"
         result = (await client.post("upload-file", files={"file": file})).raise_for_status().json()
         url = result["url"]
         if result.get("result") != "ok" or not url.startswith("/user-data/"):
             raise ValueError("Upload not confirmed")
         public_url = "https://yougile.com" + url
         # The public file host must never receive the API bearer token.
+        delivery.stage = "verify_bytes"
         request = client.build_request("GET", public_url)
         request.headers.pop("authorization", None)
         response = await client.send(request)
         if response.raise_for_status().content != file[1]:
             raise ValueError("Uploaded image differs from original")
         urls.append(public_url)
+    delivery.stage = "read_description"
     current = await description()
     if current != expected:
+        delivery.stage = "concurrent_edit"
         raise ValueError("Description changed during upload")
     updated = insert_images(current, urls)
-    (await client.put(endpoint, json={"description": updated})).raise_for_status()
+    delivery.stage = "write_description"
+    try:
+        (await client.put(endpoint, json={"description": updated})).raise_for_status()
+    except httpx.TransportError as exc:
+        # The server may have committed before the connection broke.
+        logging.getLogger(__name__).warning(
+            "Image PUT uncertain type=%s; checking saved HTML", type(exc).__name__
+        )
+    delivery.stage = "verify_description"
     _, saved = manifestation(await description())
     if saved != manifestation(updated)[1]:
         raise ValueError("Image missing after update")
@@ -133,4 +184,10 @@ async def attach_originals(settings, task, paths):
     async with httpx.AsyncClient(
         base_url="https://ru.yougile.com/api-v2/", headers={"Authorization": f"Bearer {token}"}, timeout=30
     ) as client:
-        await publish_images(client, task["id"], task["description"], paths, task["column_id"])
+        delivery = Delivery()
+        try:
+            await publish_images(
+                client, task["id"], task["description"], paths, task["column_id"], delivery=delivery
+            )
+        except Exception as exc:
+            raise DescriptionFailure(delivery) from exc

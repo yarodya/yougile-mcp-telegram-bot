@@ -93,3 +93,9 @@ def api_failure(error):
     if isinstance(error, APIConnectionError):
         return OperationError("api_network")
     return None
+
+
+def error_leaves(error):
+    if isinstance(error, BaseExceptionGroup):
+        return [item for child in error.exceptions for item in error_leaves(child)]
+    return [error]

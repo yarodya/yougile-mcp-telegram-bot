@@ -110,8 +110,8 @@ def test_public_planning_error_has_an_available_next_step():
     assert "codex-login" in planning_error(OperationError("codex_auth"), is_admin=True)
 
 
-def test_preview_shows_classification_and_asks_for_source():
-    """Без источника кнопка явно предлагает уточнение."""
+def test_preview_offers_creation_without_sticker_question():
+    """Стикеры не требуют отдельного шага подтверждения."""
     proposal = Proposal(
         stickers={"project": "npvpn", "parent": "Трафик", "source": None},
         title="Задача",
@@ -120,8 +120,8 @@ def test_preview_shows_classification_and_asks_for_source():
     )
     text, keyboard = preview(proposal, "rid", "token")
     assert "Project — npvpn" in text and "Parent — Трафик" in text
-    assert "Источник — нужно уточнить" in text
-    assert "Уточнить" in keyboard.inline_keyboard[0][0].text
+    assert "Источник — автовыбор" in text
+    assert "Создать задачу" in keyboard.inline_keyboard[0][0].text
 
 
 def test_candidate_locations_follow_proposal_order(settings):

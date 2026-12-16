@@ -291,16 +291,16 @@ async def test_failed_sticker_readback_does_not_recreate(settings, store):
     assert store.get(rid)["status"] == "uncertain"
 
 
-async def test_unknown_source_requests_only_missing_value(settings, store):
-    """Пустой источник останавливает создание до уточнения."""
+async def test_unknown_source_uses_catalog(settings, store):
+    """Старый черновик с пустым источником дополняется автоматически."""
     rid, api, service = arrange(settings, store, False)
     proposal = json.loads(store.get(rid)["proposal"])
     proposal["stickers"]["source"] = None
     store.save_proposal(rid, proposal, "rules")
     result = await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
-    assert "Источник" in result and "Родион" in result and "Project" not in result
-    assert store.get(rid)["status"] == "awaiting_context"
-    assert not api.creations
+    assert "#new" in result
+    assert store.get(rid)["status"] == "done"
+    assert api.selected["2"] == "Родион"
 
 
 async def test_no_key_blocks_before_any_write(settings, store):
@@ -369,3 +369,63 @@ async def test_candidate_changed_before_confirmation(settings, store, column, co
     await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
     assert not api.comments
     assert store.get(rid)["status"] == "queued"
+
+
+async def test_fallback_after_description_failure(settings, store, caplog):
+    """Оригиналы попадают в комментарий при сбое записи, повторного создания нет."""
+    import base64
+    from unittest.mock import AsyncMock
+
+    from PIL import Image
+
+    rid, api, service = arrange(settings, store, False)
+    store.add_image(rid, 1, "preview")
+    path = store.originals(rid)[0]
+    path.parent.mkdir(parents=True)
+    Image.new("RGB", (12, 12)).save(path, "PNG")
+    service.attach = AsyncMock(side_effect=ExceptionGroup("secret", [TimeoutError("private-url")]))
+    api.task = AsyncMock(return_value={**TASK, "id": "new"})
+    api.image_comment = AsyncMock()
+    token = store.get(rid)["proposal_token"]
+    result = await service.confirm(rid, 10001, -1, token)
+    await service.confirm(rid, 10001, -1, token)
+    assert "комментар" in result and store.get(rid)["status"] == "done"
+    api.image_comment.assert_awaited_once()
+    task_id, files = api.image_comment.await_args.args
+    assert task_id == "new" and base64.b64decode(files[0].split(",")[1]) == path.read_bytes()
+    assert len(api.creations) == 1
+    assert "TimeoutError" in caplog.text and "private-url" not in caplog.text
+
+
+@pytest.mark.parametrize("moved", [True, False])
+async def test_verified_images_fallback_checks_project(settings, store, moved, caplog):
+    """Пять проверенных ссылок передаются один раз, только в том же проекте."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from yougile_bot.card import Delivery, DescriptionFailure
+
+    rid, api, service = arrange(settings, store)
+    urls = [f"https://yougile.com/user-data/private-{i}" for i in range(5)]
+    for i in range(5):
+        store.add_image(rid, i, "preview")
+
+    async def fail(*args):
+        try:
+            httpx.Response(403, request=httpx.Request("PUT", urls[0])).raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise DescriptionFailure(Delivery("write_description", urls)) from exc
+
+    service.attach = fail
+    api.task = AsyncMock(side_effect=[TASK, {**TASK, "project_id": "other" if moved else "project"}])
+    api.image_comment = AsyncMock()
+    result = await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
+    assert "http=403" in caplog.text and "write_description" in caplog.text and "private-" not in caplog.text
+    if moved:
+        api.image_comment.assert_not_awaited()
+        assert store.get(rid)["status"] == "uncertain"
+    else:
+        api.image_comment.assert_awaited_once_with("existing", urls)
+        assert len(api.comments) == 1 and not api.creations
+        assert "в комментарий" in result

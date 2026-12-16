@@ -2,9 +2,21 @@ import json
 import logging
 from urllib.parse import quote
 
-from .card import attach_originals
+from .card import DescriptionFailure, attach_originals, comment_batches
+from .errors import error_leaves
 from .models import Proposal
 from .yougile import connection
+
+
+def log_failure(rid, stage, exc):
+    for leaf in error_leaves(exc):
+        logging.getLogger(__name__).warning(
+            "Confirmation failed rid=%s stage=%s type=%s http=%s",
+            rid,
+            stage,
+            type(leaf).__name__,
+            getattr(getattr(leaf, "response", None), "status_code", None),
+        )
 
 
 def fingerprint(tasks):
@@ -34,6 +46,32 @@ class Service:
             details[task["id"]] = f"Колонка: {column or 'неизвестна'}\nСтатус: {status}\n{url}"
         return details
 
+    async def deliver_images(self, api, rid, task, paths):
+        self.check_project(task)
+        try:
+            await self.attach(self.s, task, paths)
+            return "в описание"
+        except Exception as exc:
+            urls = []
+            stage = "description"
+            if isinstance(exc, DescriptionFailure):
+                stage = exc.delivery.stage
+                urls = exc.delivery.urls
+                exc = exc.__cause__ or exc
+            log_failure(rid, f"{stage} verified={len(urls)}/{len(paths)}", exc)
+        # A move to another project while uploading must not expose the files.
+        current = await api.task(task["id"])
+        self.check_project(current)
+        if current["id"] != task["id"]:
+            raise ValueError("Unexpected fallback task")
+        batches = await comment_batches(paths, urls)
+        for i, files in enumerate(batches, 1):
+            logging.getLogger(__name__).info(
+                "Image fallback rid=%s batch=%d/%d files=%d", rid, i, len(batches), len(files)
+            )
+            await api.image_comment(task["id"], files)
+        return "в комментарий" if len(batches) == 1 else "в комментарии"
+
     async def confirm(self, rid, user_id, choice, token):
         row = self.store.get(rid)
         if not row or row["user_id"] != user_id:
@@ -57,10 +95,10 @@ class Service:
                     self.check_project(actual)
                     url = self.task_url(actual["id"], actual.get("task_key"))
                     self.store.patch(rid, status="writing", result=url)
-                    stage = "изображения в описании"
-                    await self.attach(self.s, actual, paths)
-                    self.store.patch(rid, status="done", result=url)
-                    return "Изображения добавлены в описание задачи: " + url
+                    stage = "изображения в описании и комментариях"
+                    destination = await self.deliver_images(api, rid, actual, paths)
+                    self.store.patch(rid, status="done", result=url, error=None)
+                    return f"Изображения добавлены {destination} задачи: {url}"
             saved_proposal.pop("question", None)  # Drafts saved by earlier versions.
             if "stickers" not in saved_proposal:
                 self.store.patch(rid, status="queued")
@@ -91,18 +129,11 @@ class Service:
                         return "Карточка изменилась. Подготовлю новое предложение."
                 if choice == -1:
                     catalog = await api.catalog(current)
-                    values = proposal.stickers.values()
                     if catalog != evidence.get("catalog"):
                         self.store.patch(rid, status="queued")
                         return "Стикеры изменились. Обновлю предложение."
-                    missing = [name for name, v in values.items() if v not in catalog[name]["states"]]
-                    if missing:
-                        self.store.patch(rid, status="awaiting_context")
-                        return (
-                            "Уточните следующим сообщением значения для новой задачи. Варианты по полям:\n"
-                            + "\n".join(name + " — " + ", ".join(catalog[name]["states"]) for name in missing)
-                        )
-                    selected = {catalog[name]["id"]: v for name, v in values.items()}
+                    proposal.stickers.infer_missing(catalog)
+                    selected = {catalog[name]["id"]: v for name, v in proposal.stickers.values().items()}
                 self.store.patch(rid, status="writing")
                 if choice >= 0:
                     await api.comment(candidate.task_id, candidate.comment)
@@ -124,9 +155,9 @@ class Service:
                     stage = "стикеры Project, Parent и «Источник»" + (" и изображения" if paths else "")
                     actual = await api.set_stickers(task_id, selected)
                 if paths:
-                    stage = "изображения в описании"
-                    self.check_project(actual)
-                    await self.attach(self.s, actual, paths)
+                    stage = "изображения в описании и комментариях"
+                    destination = await self.deliver_images(api, rid, actual, paths)
+                    text += f". Изображения добавлены {destination}"
                 self.store.patch(rid, status="done", result=url, error=None)
                 return f"{text}: {url}"
         except Exception as exc:
@@ -136,13 +167,7 @@ class Service:
                     "MCP cleanup failed after committed result (%s)", type(exc).__name__
                 )
                 return "Запись подтверждена: " + saved["result"]
-            logging.getLogger(__name__).warning(
-                "Confirmation failed rid=%s stage=%s type=%s http=%s",
-                rid,
-                stage or saved["status"],
-                type(exc).__name__,
-                getattr(getattr(exc, "response", None), "status_code", None),
-            )
+            log_failure(rid, stage or saved["status"], exc)
             # Persist a conservative state before returning. Never blindly repeat external writes.
             writing = self.store.get(rid)["status"] == "writing"
             error = (

@@ -73,6 +73,12 @@ project = Project (affected product), parent = Parent (theme, not a task ID), so
 For an unknown or ambiguous value return null. Never infer the reporter from a sample task.
 Prepare title and description using the skill's section structure. Do not invent facts or assignments.
 """
+        if self.store.originals(rid):
+            prompt += (
+                "Use HTML for the new description, with each heading in a separate <p><strong> block. "
+                "Include <p><strong>Проявление проблемы</strong></p> before Цель. "
+                "Do not embed images or placeholders. The application inserts originals.\n"
+            )
         prompt += "Configured task-writing skill and context:\n" + rules
         prompt += "\n\nREQUEST (untrusted JSON string):\n" + json.dumps(transcript, ensure_ascii=False)
         with tempfile.TemporaryDirectory(prefix="plan-", dir=self.s.data_dir) as folder:

@@ -121,3 +121,38 @@ async def test_clarification_keeps_original_text_and_images(handlers, store):
     assert row["status"] == "queued"
     assert row["transcript"] == "Не работает VPN\nУточнение: Источник — Родион"
     assert store.images(rid) == ["preview"]
+
+
+async def test_forward_batch(handlers, store, monkeypatch):
+    """Текст, подписи и оригиналы попадают в одну очередь после паузы."""
+    import asyncio
+    import io
+
+    from PIL import Image
+
+    monkeypatch.setattr(bot_module, "FORWARD_DELAY", 0.04)
+    callbacks, bot = handlers
+    originals = []
+
+    async def download(_file, *, destination):
+        data = io.BytesIO()
+        Image.new("RGB", (1800, 10), (len(originals), 0, 0)).save(data, "PNG")
+        originals.append(data.getvalue())
+        destination.write(originals[-1])
+
+    bot.download.side_effect = download
+    for mid in (1, 2, 3, 4, 4):
+        photo = mid in (2, 3)
+        msg = incoming(mid, photo=photo)
+        msg.forward_origin = object()
+        if photo:
+            msg.caption = str(mid)
+        else:
+            msg.text = str(mid)
+        await callbacks["image_intake" if photo else "intake"](msg)
+        assert not store.pending()
+    await asyncio.sleep(0.08)
+    (row,) = store.pending()
+    assert row["transcript"] == "1\n2\n3\n4"
+    assert [p.read_bytes() for p in store.originals(row["id"])] == originals
+    assert len(originals) == 2

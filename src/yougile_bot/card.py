@@ -24,12 +24,13 @@ class Description(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "img":
-            self.images.append(dict(attrs).get("src") or "")
-        if tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
+            line, col = self.getpos()
+            self.images.append((self.lines[line - 1] + col, dict(attrs).get("src") or ""))
+        if tag in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6"):
             line, col = self.getpos()
             self.block = self.lines[line - 1] + col
             self.text = []
-            self.bold = tag != "p"
+            self.bold = tag not in ("p", "div")
         if tag in ("b", "strong"):
             self.bold = True
 
@@ -38,23 +39,42 @@ class Description(HTMLParser):
             self.text.append(data)
 
     def handle_endtag(self, tag):
-        if tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6") and self.block is not None:
+        if tag in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6") and self.block is not None:
             title = " ".join("".join(self.text).split()).casefold().rstrip(":.")
             if title and (self.bold or title in ("проявление проблемы", "цель")):
                 self.headings.append((self.block, title))
             self.block = None
 
 
+def manifestation(html):
+    parsed = Description(html)
+    start = None
+    end = len(html)
+    for offset, title in parsed.headings:
+        if start is not None:
+            end = offset
+            break
+        if title == "проявление проблемы":
+            start = offset
+    if start is None:
+        return None, []
+    return end, [url for pos, url in parsed.images if start <= pos < end]
+
+
 def insert_images(html, urls):
     blocks = "".join(f'<p><img src="{escape(url, quote=True)}"></p>' for url in urls)
-    found = False
-    for offset, title in Description(html).headings:
-        if found:
-            return html[:offset] + blocks + html[offset:]
-        found = title == "проявление проблемы"
-    if not found:
+    end, _ = manifestation(html)
+    if end is None:
+        end = next(
+            (
+                pos
+                for pos, title in Description(html).headings
+                if title in {"цель", "предложение решения", "dofd"}
+            ),
+            len(html),
+        )
         blocks = "<p><strong>Проявление проблемы</strong></p>" + blocks
-    return html + blocks
+    return html[:end] + blocks + html[end:]
 
 
 def original_file(path):
@@ -101,8 +121,8 @@ async def publish_images(client, task_id, expected, paths, column_id):
         raise ValueError("Description changed during upload")
     updated = insert_images(current, urls)
     (await client.put(endpoint, json={"description": updated})).raise_for_status()
-    saved = Description(await description())
-    if any(url not in saved.images for url in urls):
+    _, saved = manifestation(await description())
+    if saved != manifestation(updated)[1]:
         raise ValueError("Image missing after update")
 
 

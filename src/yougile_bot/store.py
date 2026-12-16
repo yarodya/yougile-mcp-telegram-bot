@@ -39,7 +39,7 @@ class Store:
 
     def accept_message(self, message, transcript="", *, existing_id=None, status="receiving"):
         """Commit the receipt with recoverable request state before any network awaits."""
-        if status not in {"queued", "receiving", "receiving_image"}:
+        if status not in {"collecting", "queued", "receiving", "receiving_image"}:
             raise ValueError("Unsupported intake state")
         now = time.time()
         with self.connect() as db:
@@ -65,7 +65,7 @@ class Store:
             previous_status = None
             if existing_id:
                 row = db.execute(
-                    "SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=? AND status IN ('awaiting_context','proposed','failed')",
+                    "SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=? AND status IN ('collecting','awaiting_context','proposed','failed')",
                     (existing_id, message.from_user.id, message.chat.id),
                 ).fetchone()
                 if not row:
@@ -266,6 +266,8 @@ class Store:
             db.execute(
                 "UPDATE requests SET status='proposed' WHERE status='checking' AND target_task IS NOT NULL"
             )
+            db.execute("""UPDATE requests SET status=CASE WHEN transcript='' OR error IS NOT NULL
+                          THEN 'awaiting_context' ELSE 'queued' END WHERE status='collecting'""")
             db.execute("UPDATE requests SET status='queued' WHERE status IN ('planning','checking')")
             db.execute(
                 "UPDATE requests SET status='failed',error='Перезапуск во время приёма; отправьте сообщение заново' WHERE status='receiving'"

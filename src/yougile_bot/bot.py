@@ -20,6 +20,8 @@ from .service import Service
 from .store import Store
 from .yougile import connection
 
+FORWARD_DELAY = 3.0
+
 log = logging.getLogger(__name__)
 
 
@@ -84,7 +86,7 @@ def welcome(settings):
         "Скриншот: отправьте фото с описанием или сначала одно или несколько изображений, "
         "затем текст проблемы. Без текста сохраню фото и попрошу контекст. "
         "После создания задачи отправьте фото без подписи и выберите добавление к последней задаче; "
-        "покажу ссылку и попрошу подтвердить. Изображения попадут в описание задачи в раздел «Проявление проблемы». Для сохранения качества отправляйте файл.\n\n"
+        "покажу ссылку и попрошу подтвердить. Изображения попадут в описание задачи в раздел «Проявление проблемы». Перешлите несколько сообщений подряд — через 3 секунды тишины соберу их в одно обращение. Для сохранения качества отправляйте файл.\n\n"
         + audio
         + "\n\nОдна проблема — одно обращение. /status — ваши последние обращения и ссылки на задачи. "
         "/start — эта инструкция. Исходные сообщения и изображения сохраняются для обработки обращения."
@@ -171,6 +173,41 @@ async def run(settings):
             f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}\nРаспознавание аудио: {audio}."
         )
 
+    timers = {}
+
+    def collecting(message):
+        return store.latest(message.from_user.id, message.chat.id, "collecting")
+
+    def defer(message, rid):
+        async def finish():
+            await asyncio.sleep(FORWARD_DELAY)
+            timers.pop(rid, None)
+            row = store.get(rid)
+            if not row or row["status"] != "collecting":
+                return
+            queued = bool(row["transcript"]) and not row["error"]
+            status = "queued" if queued else "awaiting_context"
+            if not store.claim(rid, row["user_id"], "collecting", status):
+                return
+            if queued:
+                wake.set()
+            try:
+                if queued:
+                    await message.answer(
+                        f"Принял пересылку как одно обращение {rid}. Изображений — {len(store.originals(rid))}."
+                    )
+                elif not row["error"]:
+                    await ask_context(message, rid, row["target_task"])
+            except Exception as exc:
+                log.warning("Batch acknowledgement failed id=%s error_type=%s", rid, type(exc).__name__)
+
+        cancel_timer(rid)
+        timers[rid] = asyncio.create_task(finish())
+
+    def cancel_timer(rid):
+        if task := timers.pop(rid, None):
+            task.cancel()
+
     @router.message(F.photo | (F.document.mime_type.startswith("image/")))
     async def image_intake(message):
         if not authorized(message, settings):
@@ -180,8 +217,13 @@ async def run(settings):
         if file.file_size is None or file.file_size > 10_000_000:
             await message.answer("Пришлите изображение до 10 МБ.")
             return
-        waiting = store.latest(message.from_user.id, message.chat.id, "awaiting_context")
-        current = None if waiting else store.latest(message.from_user.id, message.chat.id, "proposed")
+        batch = collecting(message)
+        waiting = batch or store.latest(message.from_user.id, message.chat.id, "awaiting_context")
+        current = (
+            None
+            if waiting or message.forward_origin
+            else store.latest(message.from_user.id, message.chat.id, "proposed")
+        )
         if current and current.get("target_task"):
             current = None
         if current:
@@ -197,6 +239,7 @@ async def run(settings):
         )
         if not rid:
             return
+        cancel_timer(rid)
         original = waiting["transcript"] if waiting else ""
         transcript = (original + "\n" + (message.caption or "")).strip()
         queued = bool(transcript)
@@ -218,7 +261,7 @@ async def run(settings):
                 message.message_id,
                 encoded,
                 transcript=transcript,
-                status="queued" if queued else "awaiting_context",
+                status="collecting" if message.forward_origin else "queued" if queued else "awaiting_context",
                 target_task=target,
             )
         except Exception as exc:
@@ -236,14 +279,22 @@ async def run(settings):
                 ),
             )
             store.fail_image(message.chat.id, message.message_id)
+            if batch:
+                store.patch(rid, status="awaiting_context")
             await message.answer(
                 "Не удалось принять изображение. Пришлите фото или файл PNG, JPEG, WebP или GIF."
             )
+            return
+        if message.forward_origin:
+            defer(message, rid)
             return
         if queued:
             wake.set()
             await message.answer("Изображение и контекст приняты. Подготовлю предложение.")
             return
+        await ask_context(message, rid, target)
+
+    async def ask_context(message, rid, target):
         buttons = None
         if target:
             buttons = InlineKeyboardMarkup(
@@ -298,24 +349,29 @@ async def run(settings):
         store.save_user(message.from_user)
         if message.text and message.text.startswith("/"):
             return
-        if len(store.pending()) >= settings.max_pending_requests:
+        batch = collecting(message)
+        if not batch and len(store.pending()) >= settings.max_pending_requests:
             await message.answer("Очередь заполнена. Попробуйте позже.")
             return
         text = (message.text or "").strip()
+        waiting = batch or store.latest(message.from_user.id, message.chat.id, "awaiting_context")
+        context = waiting["transcript"] if waiting else ""
+        if context and text:
+            text = context + ("\n" if message.forward_origin else "\nУточнение: ") + text
         if len(text) > 12000:
             await message.answer("Сократите обращение до 12 000 символов.")
             return
-        waiting = store.latest(message.from_user.id, message.chat.id, "awaiting_context")
-        context = waiting["transcript"] if waiting else ""
-        if context and text:
-            text = context + "\nУточнение: " + text
         rid = store.accept_message(
             message,
             text,
             existing_id=waiting["id"] if waiting else None,
-            status="queued" if text else "receiving",
+            status="collecting" if text and message.forward_origin else "queued" if text else "receiving",
         )
         if not rid:
+            return
+        cancel_timer(rid)
+        if message.forward_origin and text:
+            defer(message, rid)
             return
         log.info("Intake id=%s type=%s forwarded=%s", rid, message.content_type, bool(message.forward_origin))
         if text:
@@ -351,7 +407,15 @@ async def run(settings):
             store.patch(rid, status="failed", error=error)
             await message.answer(error)
             return
-        store.patch(rid, status="queued", transcript=(context + "\n" + text).strip(), target_task=None)
+        store.patch(
+            rid,
+            status="collecting" if message.forward_origin else "queued",
+            transcript=(context + "\n" + text).strip(),
+            target_task=None,
+        )
+        if message.forward_origin:
+            defer(message, rid)
+            return
         wake.set()
         await send_long(bot, message.chat.id, "Распознал:\n" + text)
 
@@ -456,7 +520,7 @@ async def run(settings):
         for task in completed:
             task.result()
     finally:
-        for task in (work, beat, polling):
+        for task in (polling, work, beat, *timers.values()):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

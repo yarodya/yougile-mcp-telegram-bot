@@ -10,12 +10,22 @@ async def test_direct_api_contract(settings, store, planning):
     """Запрос содержит только данные для черновика, без полномочий на запись."""
     rid = store.add(1, 1, 1, "request")
     result, digest = await Planner(settings, store, planning.connect).plan(rid, "request")
-    (request,) = planning.requests
+    search, request = planning.requests
+    assert search["model"] == "gpt-5.4-mini" and request["model"] == "gpt-6.3-astra"
+    assert search["store"] is False and "tools" not in search
+    assert "Original test rules" not in search["instructions"]
+    assert "private" not in json.dumps(search)
+
+    def tasks(body):
+        return json.loads(body["input"][0]["content"][0]["text"])["tasks"]
+
+    assert [t["number"] for t in tasks(search)] == [1, 2]
+    assert [t["id"] for t in tasks(request)] == ["one"]
     assert request["store"] is False and "tools" not in request
     assert request["text"]["format"]["strict"] is True
     schema = request["text"]["format"]["schema"]
     fields = schema["$defs"]["AllowedCandidate"]["properties"]
-    assert fields["task_id"]["enum"] == ["one", "two"]
+    assert fields["task_id"]["enum"] == ["one"]
     assert "Original test rules" in request["instructions"]
     assert "private" not in json.dumps(request)
     assert result.stickers.project == "Project"
@@ -92,3 +102,27 @@ def test_explicit_links_only():
         "raw": {"parentTaskIds": ["one", "EX-2", "third"]},
     }
     assert list(related_ids([task])) == ["EX-2", "third"]
+
+
+@pytest.mark.parametrize("matches", [[0], [3], [1, 1]])
+async def test_bad_search_stops_before_draft(settings, store, planning, matches):
+    """Не передаём в Astra карточки вне списка или повторно."""
+    planning.matches = matches
+    rid = store.add(1, 1, 1, "request")
+    with pytest.raises(OperationError):
+        await Planner(settings, store, planning.connect).plan(rid, "request")
+    assert len(planning.requests) == 1
+
+
+async def test_empty_inbox_skips_search(settings, store, planning):
+    planning.api.inbox.return_value = []
+    rid = store.add(1, 1, 1, "request")
+    await Planner(settings, store, planning.connect).plan(rid, "request")
+    assert [r["model"] for r in planning.requests] == ["gpt-6.3-astra"]
+
+
+async def test_no_matches_does_not_forward_inbox(settings, store, planning):
+    planning.matches = []
+    rid = store.add(1, 1, 1, "request")
+    await Planner(settings, store, planning.connect).plan(rid, "request")
+    assert json.loads(planning.requests[1]["input"][0]["content"][0]["text"])["tasks"] == []

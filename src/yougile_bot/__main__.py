@@ -72,7 +72,9 @@ async def doctor(settings):
             await api.task(tasks[0]["id"])
         progress(f"MCP read OK: {len(tasks)} Inbox tasks. No writes performed.")
         progress("Write payloads passed schema validation; live writes were NOT tested.")
-        progress(f"OpenAI API model: {settings.openai_model}. No generation or billing check performed.")
+        progress(
+            f"OpenAI API search={settings.openai_search_model} draft={settings.openai_model} audio={settings.transcription_model}. No generation or billing check performed."
+        )
 
 
 def diagnosis(error):

@@ -62,6 +62,7 @@ def planning(settings, monkeypatch):
         connect=connect,
         requests=[],
         status=200,
+        matches=[1],
         proposal={
             "title": "Draft",
             "description": "Facts",
@@ -91,7 +92,16 @@ def planning(settings, monkeypatch):
                         "role": "assistant",
                         "status": "completed",
                         "content": [
-                            {"type": "output_text", "text": json.dumps(state.proposal), "annotations": []}
+                            {
+                                "type": "output_text",
+                                "text": json.dumps(
+                                    {"matches": state.matches}
+                                    if "matches"
+                                    in state.requests[-1]["text"]["format"]["schema"]["properties"]
+                                    else state.proposal
+                                ),
+                                "annotations": [],
+                            }
                         ],
                     }
                 ],

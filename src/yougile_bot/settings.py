@@ -14,7 +14,8 @@ class Settings(BaseSettings):
     transcription_model: str = "gpt-4o-mini-transcribe"
     openai_project_id: str = ""
     audio_transcription_enabled: bool = False
-    openai_model: str = Field(default="gpt-5.4-mini", min_length=1)
+    openai_search_model: str = Field(default="gpt-5.4-mini", min_length=1)
+    openai_model: str = Field(default="gpt-6.3-astra", min_length=1)
     yougile_mcp_url: str = "https://ru.yougile.com/data/ai/mcp"
     yougile_rest_token: SecretStr = SecretStr("")
     yougile_mcp_token: SecretStr

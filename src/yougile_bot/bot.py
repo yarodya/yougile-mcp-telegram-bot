@@ -162,8 +162,8 @@ async def run(settings):
         except Exception:
             await message.answer("Бот работает, MCP недоступен. Проверьте токен и doctor.")
             return
-        auth = f"OpenAI API · {settings.openai_model} (квота не проверялась)"
-        audio = "включено" if settings.audio_transcription_enabled else "отключено"
+        auth = f"OpenAI API · поиск {settings.openai_search_model} · черновик {settings.openai_model} (квота не проверялась)"
+        audio = settings.transcription_model if settings.audio_transcription_enabled else "отключено"
         await message.answer(
             f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}\nРаспознавание аудио: {audio}."
         )

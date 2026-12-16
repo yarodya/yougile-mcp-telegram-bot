@@ -47,6 +47,7 @@ async def test_planner_receives_image_and_original_context(settings, store, plan
     other = store.add(2, 2, 2, "Other user's context")
     store.add_image(other, 3, "data:image/jpeg;name=other.jpg;base64,eA==")
     await Planner(settings, store, planning.connect).plan(rid, "Original request")
+    assert planning.requests[0]["input"][0]["content"][1:] == planning.requests[1]["input"][0]["content"][1:]
     content = planning.requests[0]["input"][0]["content"]
     assert json.loads(content[0]["text"])["request"] == "Original request"
     assert [x["image_url"] for x in content[1:]] == [

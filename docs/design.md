@@ -34,5 +34,6 @@ cards are created as tests. `doctor` is read-only and detects contract mismatch 
 
 Drafting and optional audio use the same server API project. No local login, CLI, shell or
 model tool access is required. The planner reads the Inbox and explicitly linked tasks,
-passes rules, task IDs, titles, descriptions, classification options and previews to the
-Responses API with store=false, then checks the typed proposal against the read snapshot.
+uses the search model to select up to five matches by number, and gives the drafting model
+only the selected cards, rules, classification options and original request. Both stages receive
+image previews and use store=false. Candidate IDs are checked against the shortlist before confirmation.

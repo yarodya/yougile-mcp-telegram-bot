@@ -83,7 +83,9 @@ Telegram-бот для постановки задач в YouGile: отправ�
   ALLOWED_TELEGRAM_IDS — разрешённые Telegram ID, используются при PUBLIC_INTAKE=false.
   OPENAI_API_KEY — обязательный ключ проекта для черновиков и аудио.
   OPENAI_PROJECT_ID — ID проекта API. Если не указан, используется проект ключа.
-  OPENAI_MODEL — модель для черновиков, по умолчанию gpt-5.4-mini.
+  OPENAI_SEARCH_MODEL — модель поиска похожих задач, по умолчанию gpt-5.4-mini.
+  OPENAI_MODEL — модель для черновиков и комментариев, по умолчанию gpt-6.3-astra.
+  TRANSCRIPTION_MODEL — распознавание речи, по умолчанию gpt-4o-mini-transcribe.
   OPENAI_TIMEOUT_SECONDS — время на подготовку, по умолчанию 300 секунд.
   AUDIO_TRANSCRIPTION_ENABLED — включить распознавание аудио, по умолчанию false.
   YOUGILE_MCP_TOKEN — токен подключения к MCP YouGile.

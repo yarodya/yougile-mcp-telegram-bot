@@ -7,8 +7,7 @@ import time
 import httpx
 from jsonschema.exceptions import ValidationError as SchemaError
 
-from . import codex_auth
-from .errors import OperationError
+from .errors import OperationError, error_leaves
 from .rules import load_rules
 from .settings import Settings
 from .yougile import ContractError, connection
@@ -60,21 +59,22 @@ async def doctor(settings):
             api.arguments(names[operation], arguments)
         progress("MCP: schemas validated; reading all Inbox pages…")
         tasks = await api.inbox()
+        catalog = await api.catalog(tasks)
+        for sticker in catalog.values():
+            api.arguments(
+                "set_sticker",
+                {"id": "example-task-id", "stickerId": sticker["id"], "value": sticker["states"][0]},
+            )
+        if not settings.yougile_rest_token.get_secret_value().strip():
+            progress("YOUGILE_REST_TOKEN is missing. Image publication is disabled.")
         if tasks:
             progress("MCP: checking get_task_data on one Inbox task…")
             await api.task(tasks[0]["id"])
         progress(f"MCP read OK: {len(tasks)} Inbox tasks. No writes performed.")
         progress("Write payloads passed schema validation; live writes were NOT tested.")
-        try:
-            progress(await codex_auth.status(settings))
-        except OperationError as error:
-            progress(str(error))
-
-
-def error_leaves(error):
-    if isinstance(error, BaseExceptionGroup):
-        return [item for child in error.exceptions for item in error_leaves(child)]
-    return [error]
+        progress(
+            f"OpenAI API search={settings.openai_search_model} draft={settings.openai_model} audio={settings.transcription_model}. No generation or billing check performed."
+        )
 
 
 def diagnosis(error):
@@ -109,7 +109,7 @@ def main():
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["run", "doctor", "healthcheck", "codex-login", "codex-status"],
+        choices=["run", "doctor", "healthcheck"],
         default="run",
     )
     args = parser.parse_args()
@@ -119,11 +119,7 @@ def main():
         logging.getLogger(name).setLevel(logging.CRITICAL)
     try:
         settings = Settings()
-        if args.command == "codex-login":
-            codex_auth.login(settings)
-        elif args.command == "codex-status":
-            progress(asyncio.run(codex_auth.status(settings)))
-        elif args.command == "healthcheck":
+        if args.command == "healthcheck":
             stamp = float((settings.data_dir / "heartbeat").read_text())
             if time.time() - stamp > 45:
                 raise ValueError("Stale heartbeat")

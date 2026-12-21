@@ -322,5 +322,52 @@
         ]
       }
     }
+  },
+  "set_sticker": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "stickerId",
+      "value"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "UUID или человекочитаемый id задачи; пробелы по краям игнорируются"
+      },
+      "stickerId": {
+        "type": "string",
+        "description": "id стикера"
+      },
+      "value": {
+        "type": "string",
+        "description": "значение стикера"
+      }
+    }
+  },
+  "list_stickers": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "cursor"
+    ],
+    "properties": {
+      "id": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "UUID доски; null или пустая строка — все доски"
+      },
+      "cursor": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "cursor из предыдущего ответа (nextCursor); первая страница — null"
+      }
+    }
   }
 }

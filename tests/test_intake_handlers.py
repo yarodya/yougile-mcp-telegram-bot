@@ -22,7 +22,10 @@ async def handlers(settings, store, monkeypatch):
     monkeypatch.setattr(bot_module, "Dispatcher", lambda: SimpleNamespace(include_router=routers.append))
     with pytest.raises(SetupComplete):
         await bot_module.run(settings)
-    return {h.callback.__name__: h.callback for h in routers[0].message.handlers}, bot
+    return {
+        h.callback.__name__: h.callback
+        for h in routers[0].message.handlers + routers[0].callback_query.handlers
+    }, bot
 
 
 def incoming(mid=1, *, photo=False):
@@ -106,3 +109,99 @@ async def test_photo_after_preview_requeues_original_context_and_invalidates_old
     assert row["status"] == "queued" and row["transcript"] == "Original context"
     assert len(store.images(rid)) == 1
     assert not store.claim(rid, 42, "proposed", "checking", token=token)
+
+
+async def test_clarification_keeps_original_text_and_images(handlers, store):
+    """При уточнении стикеров запрос и снимки остаются вместе."""
+    callbacks, _ = handlers
+    rid = store.add(42, 42, 10, "Не работает VPN")
+    store.add_image(rid, 10, "preview")
+    store.patch(rid, status="awaiting_context")
+    message = incoming(11)
+    message.text = "Источник — Родион"
+    await callbacks["intake"](message)
+    row = store.get(rid)
+    assert row["status"] == "queued"
+    assert row["transcript"] == "Не работает VPN\nУточнение: Источник — Родион"
+    assert store.images(rid) == ["preview"]
+
+
+async def test_forward_batch(handlers, store, monkeypatch):
+    """Текст, подписи и оригиналы попадают в одну очередь после паузы."""
+    import asyncio
+    import io
+
+    from PIL import Image
+
+    monkeypatch.setattr(bot_module, "FORWARD_DELAY", 0.04)
+    callbacks, bot = handlers
+    originals = []
+
+    async def download(_file, *, destination):
+        data = io.BytesIO()
+        Image.new("RGB", (1800, 10), (len(originals), 0, 0)).save(data, "PNG")
+        originals.append(data.getvalue())
+        destination.write(originals[-1])
+
+    bot.download.side_effect = download
+    for mid in (1, 2, 3, 4, 4):
+        photo = mid in (2, 3)
+        msg = incoming(mid, photo=photo)
+        msg.forward_origin = object()
+        if photo:
+            msg.caption = str(mid)
+        else:
+            msg.text = str(mid)
+        await callbacks["image_intake" if photo else "intake"](msg)
+        assert not store.pending()
+    await asyncio.sleep(0.08)
+    (row,) = store.pending()
+    assert row["transcript"] == "1\n2\n3\n4"
+    assert [p.read_bytes() for p in store.originals(row["id"])] == originals
+    assert len(originals) == 2
+
+
+async def test_retry_after_quota_is_owner_only_and_once(handlers, store):
+    """Повтор не теряет фото и не затрагивает обращения в неопределённом состоянии."""
+    callbacks, _ = handlers
+    rid = store.add(42, 42, 1, "Текст")
+    store.add_image(rid, 1, "photo")
+    store.patch(rid, status="planning_retryable", error="лимит")
+    message = incoming()
+    message.edit_reply_markup = AsyncMock()
+    callback = SimpleNamespace(
+        data=f"retry:{rid}", message=message, from_user=SimpleNamespace(id=43), answer=AsyncMock()
+    )
+    await callbacks["retry"](callback)
+    assert not store.pending()
+    callback.from_user = message.from_user
+    await callbacks["retry"](callback)
+    await callbacks["retry"](callback)
+    (queued,) = store.pending()
+    assert queued["error"] is None and queued["transcript"] == "Текст" and store.images(rid) == ["photo"]
+    message.edit_reply_markup.assert_awaited_once()
+    store.patch(rid, status="uncertain")
+    await callbacks["retry"](callback)
+    assert not store.pending()
+
+
+async def test_failed_voice_preserves_batch(handlers, store, settings):
+    settings.audio_transcription_enabled = False
+    callbacks, _ = handlers
+    first = incoming(1)
+    first.forward_origin = object()
+    await callbacks["intake"](first)
+    rid = store.latest(42, 42, "collecting")["id"]
+    store.add_image(rid, 10, "preview")
+    msg = incoming(2)
+    msg.forward_origin = object()
+    msg.text = None
+    msg.voice = SimpleNamespace(file_size=10)
+    await callbacks["intake"](msg)
+    assert store.get(rid)["status"] == "awaiting_context"
+    last = incoming(3)
+    last.text = "Речь"
+    await callbacks["intake"](last)
+    (row,) = store.pending()
+    assert row["transcript"] == first.text + "\nУточнение: Речь"
+    assert store.images(row["id"]) == ["preview"]

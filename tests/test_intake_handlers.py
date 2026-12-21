@@ -1,0 +1,108 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from yougile_bot import bot as bot_module
+
+
+@pytest.fixture
+async def handlers(settings, store, monkeypatch):
+    class SetupComplete(Exception):
+        pass
+
+    bot = SimpleNamespace(
+        get_me=AsyncMock(side_effect=SetupComplete),
+        session=SimpleNamespace(close=AsyncMock()),
+        download=AsyncMock(),
+    )
+    routers = []
+    monkeypatch.setattr(bot_module, "Bot", lambda *_: bot)
+    monkeypatch.setattr(bot_module, "Store", lambda *_: store)
+    monkeypatch.setattr(bot_module, "Dispatcher", lambda: SimpleNamespace(include_router=routers.append))
+    with pytest.raises(SetupComplete):
+        await bot_module.run(settings)
+    return {h.callback.__name__: h.callback for h in routers[0].message.handlers}, bot
+
+
+def incoming(mid=1, *, photo=False):
+    user = SimpleNamespace(id=42, username="test", first_name="Test", last_name=None, language_code="ru")
+    return SimpleNamespace(
+        from_user=user,
+        chat=SimpleNamespace(id=42, type="private"),
+        message_id=mid,
+        text=None if photo else "Контекст проблемы",
+        caption=None,
+        photo=[SimpleNamespace(file_size=100)] if photo else [],
+        document=None,
+        content_type="photo" if photo else "text",
+        forward_origin=None,
+        answer=AsyncMock(),
+    )
+
+
+async def test_telegram_ack_failure_cannot_strand_context_after_image(handlers, store):
+    callbacks, _ = handlers
+    rid = store.add(42, 42, 10)
+    store.patch(rid, status="awaiting_context")
+    message = incoming(11)
+    message.answer.side_effect = ConnectionError("Telegram unavailable")
+    await callbacks["intake"](message)
+    assert store.get(rid)["status"] == "queued"
+    assert store.get(rid)["transcript"] == message.text
+
+
+async def test_image_download_failure_has_safe_stage_diagnostics(handlers, store, caplog):
+    callbacks, bot = handlers
+    bot.download.side_effect = TimeoutError("sensitive-download-url")
+    await callbacks["image_intake"](incoming(photo=True))
+    assert "download" in caplog.text and "TimeoutError" in caplog.text
+    assert "id=" in caplog.text
+    assert "sensitive-download-url" not in caplog.text
+
+
+async def test_image_storage_failure_has_safe_stage_diagnostics(handlers, store, caplog, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    callbacks, bot = handlers
+    data = io.BytesIO()
+    Image.new("RGB", (20, 20), "red").save(data, format="PNG")
+
+    async def download(_file, *, destination):
+        destination.write(data.getvalue())
+
+    def broken_save(*_, **_kwargs):
+        raise OSError(28, "private-path")
+
+    bot.download.side_effect = download
+    monkeypatch.setattr(store, "finish_image", broken_save)
+    await callbacks["image_intake"](incoming(photo=True))
+    assert "save_attachment" in caplog.text and "OSError" in caplog.text
+    assert "errno=28" in caplog.text and "private-path" not in caplog.text
+
+
+async def test_photo_after_preview_requeues_original_context_and_invalidates_old_button(handlers, store):
+    import io
+
+    from PIL import Image
+
+    callbacks, bot = handlers
+    rid = store.add(42, 42, 10, "Original context")
+    store.save_proposal(rid, {"title": "Old"}, "rules")
+    token = store.get(rid)["proposal_token"]
+    data = io.BytesIO()
+    Image.new("RGB", (20, 20), "red").save(data, format="PNG")
+
+    async def download(_file, *, destination):
+        assert store.get(rid)["status"] == "receiving_image"
+        assert not store.claim(rid, 42, "proposed", "checking", token=token)
+        destination.write(data.getvalue())
+
+    bot.download.side_effect = download
+    await callbacks["image_intake"](incoming(11, photo=True))
+    row = store.get(rid)
+    assert row["status"] == "queued" and row["transcript"] == "Original context"
+    assert len(store.images(rid)) == 1
+    assert not store.claim(rid, 42, "proposed", "checking", token=token)

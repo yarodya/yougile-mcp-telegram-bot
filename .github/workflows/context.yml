@@ -1,0 +1,25 @@
+name: Refresh task-writing conventions
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yougile-conventions
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: vars.CONTEXT_SOURCE_DIR != '' && vars.CONTEXT_PUBLISH_DIR != ''
+    runs-on: [self-hosted, yougile-bot]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.7'
+          python-version: '3.12'
+      - name: Validate and publish current conventions without bot restart
+        env:
+          CONTEXT_SOURCE_DIR: ${{ vars.CONTEXT_SOURCE_DIR }}
+          CONTEXT_PUBLISH_DIR: ${{ vars.CONTEXT_PUBLISH_DIR }}
+        run: uv run --frozen python -m yougile_bot.context_sync "$CONTEXT_SOURCE_DIR" "$CONTEXT_PUBLISH_DIR"

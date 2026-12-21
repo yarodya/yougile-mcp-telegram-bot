@@ -3,7 +3,14 @@ name = "yougile-mcp-telegram-bot"
 version = "0.1.0"
 description = "Telegram task intake with Codex CLI and the official YouGile MCP server"
 requires-python = ">=3.12"
-dependencies = ["aiogram>=3.13,<4", "openai>=1.60,<3", "mcp>=1.20,<2", "pydantic-settings>=2.7,<3", "jsonschema>=4.23,<5"]
+dependencies = [
+    "aiogram>=3.13,<4",
+    "openai>=1.60,<3",
+    "mcp>=1.20,<2",
+    "pydantic-settings>=2.7,<3",
+    "jsonschema>=4.23,<5",
+    "pillow>=11,<13",
+]
 
 [project.scripts]
 yougile-bot = "yougile_bot.__main__:main"

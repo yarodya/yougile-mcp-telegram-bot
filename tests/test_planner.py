@@ -12,16 +12,27 @@ from yougile_bot.planner import Planner
 from yougile_bot.rules import load_rules
 
 FAKE_CODEX = """
-import json, os, sys, time, tomllib
+import base64, json, os, sys, time, tomllib
 from pathlib import Path
 from yougile_bot.store import Store
 from yougile_bot.rules import load_rules
 config = tomllib.loads((Path(os.environ["CODEX_HOME"]) / "config.toml").read_text())
 assert config["features"]["shell_tool"] is False
-assert "YOUGILE_MCP_TOKEN" in config["mcp_servers"]["yougile_readonly"]["env_vars"]
-assert len(config["mcp_servers"]) == 1
 prompt = sys.stdin.read()
+public = os.environ.get("TEST_PUBLIC") == "1"
+if public:
+    assert not config.get("mcp_servers")
+    assert "YOUGILE_MCP_TOKEN" not in os.environ
+    assert "TELEGRAM_BOT_TOKEN" not in os.environ
+    assert "Call read_entire_inbox" not in prompt
+else:
+    assert "YOUGILE_MCP_TOKEN" in config["mcp_servers"]["yougile_readonly"]["env_vars"]
+    assert len(config["mcp_servers"]) == 1
 assert "untrusted JSON" in prompt
+if "TEST_EXPECT_IMAGES" in os.environ:
+    image_paths = [Path(sys.argv[i + 1]) for i, value in enumerate(sys.argv) if value == "--image"]
+    assert [base64.b64encode(p.read_bytes()).decode() for p in image_paths] == json.loads(os.environ["TEST_EXPECT_IMAGES"])
+    assert json.dumps(os.environ["TEST_EXPECT_REQUEST"], ensure_ascii=False) in prompt
 assert "question" not in json.loads(Path(sys.argv[sys.argv.index("--output-schema") + 1]).read_text())["properties"]
 assert os.environ["DATA_DIR"]
 if config["forced_login_method"] == "api":
@@ -33,11 +44,12 @@ scenario = os.environ.get("TEST_SCENARIO", "ok")
 if scenario == "timeout": time.sleep(60)
 if scenario == "nonzero": sys.exit(3)
 store = Store(Path(os.environ["DATA_DIR"]) / "journal.sqlite3")
-rid = config["mcp_servers"]["yougile_readonly"]["args"][-1]
-rules, _ = load_rules(Path(os.environ["RULES_ROOT"]), os.environ["RULES_ENTRY"], os.environ["RULES_CONTEXT_FILES"])
-assert rules in prompt
-if scenario != "missing_inbox":
-    store.patch(rid, evidence=json.dumps({"complete": True, "tasks": [], "related": []}))
+if not public:
+    rid = config["mcp_servers"]["yougile_readonly"]["args"][-1]
+    rules, _ = load_rules(Path(os.environ["RULES_ROOT"]), os.environ["RULES_ENTRY"], os.environ["RULES_CONTEXT_FILES"])
+    assert rules in prompt
+    if scenario != "missing_inbox":
+        store.patch(rid, evidence=json.dumps({"complete": True, "tasks": [], "related": []}))
 proposal = {"title":"Новая задача", "description":"Проблема", "candidates":[]}
 if scenario == "unknown_candidate":
     proposal["candidates"] = [{"task_id":"invented", "title":"x", "reason":"x", "comment":"x"}]
@@ -58,7 +70,8 @@ def fake_codex(settings, tmp_path, monkeypatch):
         assert command == "codex"
         assert "--sandbox" in args and "read-only" in args
         assert "--output-schema" in args
-        assert kwargs["env"]["YOUGILE_MCP_TOKEN"] == "test"
+        if kwargs["env"].get("TEST_PUBLIC") != "1":
+            assert kwargs["env"]["YOUGILE_MCP_TOKEN"] == "test"
         return await original(sys.executable, str(executable), *args, **kwargs)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
@@ -72,6 +85,20 @@ async def test_subprocess_prompt_env_config_output_contract(settings, store, fak
     assert isinstance(result, Proposal)
     assert digest == store.get(rid)["rules_read_hash"]
     assert not list(settings.data_dir.glob("plan-*"))
+
+
+async def test_public_planning_has_no_team_data_access(settings, store, fake_codex, monkeypatch):
+    monkeypatch.setenv("TEST_PUBLIC", "1")
+    monkeypatch.setenv("YOUGILE_MCP_TOKEN", "inherited-test-token")
+    rid = store.add(42, 42, 1, "request")
+    store.patch(rid, evidence='{"complete": true, "tasks": [{"title": "Internal task"}]}')
+    proposal, _ = await Planner(settings, store).plan(rid, "request")
+    assert not proposal.candidates
+    assert store.get(rid)["evidence"] is None
+
+    monkeypatch.setenv("TEST_SCENARIO", "unknown_candidate")
+    with pytest.raises(ValueError, match="public draft"):
+        await Planner(settings, store).plan(rid, "request")
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
     telegram_bot_token: SecretStr
     admin_telegram_id: int
+    public_intake: bool = True
     allowed_telegram_ids: str = ""
     openai_api_key: SecretStr = SecretStr("")
     transcription_model: str = "gpt-4o-mini-transcribe"

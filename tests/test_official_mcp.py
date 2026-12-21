@@ -256,17 +256,54 @@ async def test_ambiguous_batch_result_is_not_accepted_or_retried(api, created, u
     assert api.session.call_tool.await_count == 1
 
 
-async def test_image_comment_uses_real_attachment_payload_and_requires_ack(api):
-    images = ["data:image/jpeg;name=manifestation.jpg;base64,eA=="]
-    api.session.call_tool.return_value = response({"messageId": "confirmed"})
-    await api.comment("technical-id", "Проявление проблемы", images)
-    call = api.session.call_tool.call_args
-    assert call.args[0] == "send_chat_message"
-    payload = call.args[1]
-    assert payload["chatId"] == "technical-id"
-    assert payload["attachmentUrls"] == images
-    assert payload["text"] == "Проявление проблемы"
-    validate(payload, SCHEMAS["send_chat_message"])
-    api.session.call_tool.return_value = response({})
+@pytest.mark.parametrize("missing", [True, False])
+async def test_board_stickers_checked_after_write(api, missing):
+    """Проверяем каталог пустого Inbox и фактические значения после подтверждения."""
+    labels = {"Project": "npvpn", "Parent": "Трафик", "Источник": "Родион"}
+    stickers = [{"title": k, "id": str(i), "availableStates": [v]} for i, (k, v) in enumerate(labels.items())]
+    selected = {str(i): v for i, v in enumerate(labels.values())}
+    tree = {"projects": [{"id": "project", "boards": [{"id": "board", "columns": [{"id": "inbox"}]}]}]}
+    api.session.call_tool.side_effect = [
+        response(tree),
+        response({"availableStickers": stickers[:1], "nextCursor": "next"}),
+        response({"availableStickers": stickers[1:], "nextCursor": None}),
+        *[response({"result": "ok"}) for _ in selected],
+        response({"taskFullInfo": {**TASK, "stickers": {} if missing else selected}}),
+    ]
+    catalog = await api.catalog([])
+    assert {catalog[k]["id"]: v for k, v in labels.items()} == selected
+    if missing:
+        with pytest.raises(ContractError, match="readback"):
+            await api.set_stickers("technical-id", selected)
+    else:
+        assert (await api.set_stickers("technical-id", selected))["id"] == "technical-id"
+    assert [c.args[1] for c in api.session.call_tool.call_args_list if c.args[0] == "set_sticker"] == [
+        {"id": "technical-id", "stickerId": k, "value": v} for k, v in selected.items()
+    ]
+
+
+async def test_image_comment_requires_message_id(api):
+    """Резервное сообщение передаёт файлы по схеме MCP и требует подтверждения."""
+    urls = ["https://yougile.com/user-data/one.png", "https://yougile.com/user-data/two.jpg"]
+    api.session.call_tool.side_effect = [response({"messageId": "ok"}), response({})]
+    await api.image_comment("technical-id", urls)
+    name, args = api.session.call_tool.await_args.args
+    assert name == "send_chat_message"
+    assert args["chatId"] == "technical-id" and args["attachmentUrls"] == urls
     with pytest.raises(ContractError):
-        await api.comment("technical-id", "Проявление проблемы", images)
+        await api.image_comment("technical-id", urls)
+
+
+@pytest.mark.parametrize("key", ["demo-17", "123456789abc", "abcdef123456"])
+async def test_link_identity(api, key):
+    from yougile_bot.planner import related_ids
+
+    task = {**TASK, "id": "10000000-0000-0000-0000-123456789abc"}
+    api.session.call_tool.return_value = response({"taskFullInfo": task})
+    fragment = key if "-" in key else "chat:" + key
+    (link,) = related_ids([dict(id="other", raw={}, description="https://yougile.com/team/x/#" + fragment)])
+    if key == "abcdef123456":
+        with pytest.raises(ContractError):
+            await api.task(link)
+    else:
+        assert (await api.task(link))["id"] == task["id"]

@@ -38,7 +38,9 @@ async def transcribe(bot, file, settings, request_id=None):
         try:
             async with asyncio.timeout(600):
                 async with AsyncOpenAI(
-                    api_key=settings.openai_api_key.get_secret_value(), max_retries=1
+                    api_key=settings.openai_api_key.get_secret_value(),
+                    project=settings.openai_project_id or None,
+                    max_retries=1,
                 ) as api:
                     with path.open("rb") as source:
                         result = await api.audio.transcriptions.create(

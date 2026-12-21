@@ -28,25 +28,23 @@ jobs:
     needs: test
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     environment: production
-    runs-on: [self-hosted, yougile-bot]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Deploy and wait for healthy bot
+      - name: Deploy verified master and wait for healthy bot
         env:
-          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
-          set -eu
-          test -n "$DEPLOY_DIR"
-          test "$DEPLOY_DIR" != /
-          test -f "$DEPLOY_DIR/.env"
-          cd "$DEPLOY_DIR"
-          test "$(git branch --show-current)" = master
-          test -z "$(git status --porcelain --untracked-files=normal)"
-          git pull --ff-only origin master
-          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
-            echo "Skipping superseded deployment. The newer commit has its own checks."
-            exit 0
-          fi
-          docker compose -p yougile-task-bot build bot
-          ./refresh.sh
-          docker compose -p yougile-task-bot up -d --no-recreate --wait --wait-timeout 240 bot
-          docker compose -p yougile-task-bot exec -T bot yougile-bot healthcheck
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -f "$dir/key" "$dir/known_hosts"; rmdir "$dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$dir/key"
+          printf 'deploy-target %s\n' "$DEPLOY_HOST_KEY" > "$dir/known_hosts"
+          unset DEPLOY_KEY
+          ssh -T -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o HostKeyAlias=deploy-target -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=20 \
+            "yougile-deploy@$DEPLOY_HOST" "deploy $GITHUB_SHA"

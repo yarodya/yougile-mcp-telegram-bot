@@ -39,7 +39,7 @@ class Store:
 
     def accept_message(self, message, transcript="", *, existing_id=None, status="receiving"):
         """Commit the receipt with recoverable request state before any network awaits."""
-        if status not in {"queued", "receiving", "receiving_image"}:
+        if status not in {"receiving_context", "collecting", "queued", "receiving", "receiving_image"}:
             raise ValueError("Unsupported intake state")
         now = time.time()
         with self.connect() as db:
@@ -65,13 +65,13 @@ class Store:
             previous_status = None
             if existing_id:
                 row = db.execute(
-                    "SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=? AND status IN ('awaiting_context','proposed','failed')",
+                    "SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=? AND status IN ('collecting','awaiting_context','proposed','failed')",
                     (existing_id, message.from_user.id, message.chat.id),
                 ).fetchone()
                 if not row:
                     raise ValueError("Request no longer accepts context")
                 previous_status = row["status"]
-                if status == "receiving_image":
+                if status in ("receiving_image", "receiving_context"):
                     db.execute(
                         "UPDATE requests SET status=?,updated=? WHERE id=?", (status, now, existing_id)
                     )
@@ -148,6 +148,15 @@ class Store:
             if pending:
                 self._abort_image(db, pending)
 
+    def last_destination(self, user_id, chat_id):
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT target_task,result FROM requests WHERE user_id=? AND chat_id=?
+            AND status IN ('done','uncertain') ORDER BY updated DESC LIMIT 1""",
+                (user_id, chat_id),
+            ).fetchone()
+            return row["target_task"] if row and row["result"] else None
+
     def latest(self, user_id, chat_id, status):
         with self.connect() as db:
             row = db.execute(
@@ -159,6 +168,15 @@ class Store:
     def add_image(self, rid, message_id, data):
         with self.connect() as db:
             db.execute("INSERT OR IGNORE INTO images VALUES (?,?,?)", (rid, message_id, data))
+
+    def originals(self, rid):
+        with self.connect() as db:
+            return [
+                self.path.parent / "images" / rid / f"{row[0]}.original"
+                for row in db.execute(
+                    "SELECT message_id FROM images WHERE request_id=? ORDER BY message_id", (rid,)
+                )
+            ]
 
     def images(self, rid):
         with self.connect() as db:
@@ -253,6 +271,20 @@ class Store:
                 ).rowcount
             )
 
+    def retry_planning(self, rid, user_id, chat_id, limit):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT count(*) FROM requests WHERE status='queued'").fetchone()[0] >= limit:
+                return False
+            return bool(
+                db.execute(
+                    """UPDATE requests SET status='queued',error=NULL,updated=?
+                   WHERE id=? AND user_id=? AND chat_id=? AND status='planning_retryable'
+                   AND target_task IS NULL AND result IS NULL""",
+                    (time.time(), rid, user_id, chat_id),
+                ).rowcount
+            )
+
     def pending(self):
         with self.connect() as db:
             return [
@@ -262,6 +294,7 @@ class Store:
     def recover(self):
         # A write may have reached YouGile; never replay it automatically.
         with self.connect() as db:
+            db.execute("UPDATE requests SET status='awaiting_context' WHERE status='receiving_context'")
             for pending in db.execute("SELECT * FROM image_intakes").fetchall():
                 self._abort_image(db, pending)
             db.execute(
@@ -270,6 +303,8 @@ class Store:
             db.execute(
                 "UPDATE requests SET status='proposed' WHERE status='checking' AND target_task IS NOT NULL"
             )
+            db.execute("""UPDATE requests SET status=CASE WHEN transcript='' OR error IS NOT NULL
+                          THEN 'awaiting_context' ELSE 'queued' END WHERE status='collecting'""")
             db.execute("UPDATE requests SET status='queued' WHERE status IN ('planning','checking')")
             db.execute(
                 "UPDATE requests SET status='failed',error='Перезапуск во время приёма; отправьте сообщение заново' WHERE status='receiving'"

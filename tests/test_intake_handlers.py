@@ -205,3 +205,28 @@ async def test_failed_voice_preserves_batch(handlers, store, settings):
     (row,) = store.pending()
     assert row["transcript"] == first.text + "\nУточнение: Речь"
     assert store.images(row["id"]) == ["preview"]
+
+
+async def test_late_image_names_partial_card_before_confirmation(handlers, store, settings, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    callbacks, _ = handlers
+    rid = store.add(42, 42, 1)
+    settings.allowed_telegram_ids = "42"
+    store.patch(rid, status="awaiting_context", target_task="B")
+    msg = incoming(1)
+    msg.model_copy = lambda **kwargs: msg
+    cb = SimpleNamespace(data=f"attach:{rid}", from_user=msg.from_user, message=msg, answer=AsyncMock())
+    api = AsyncMock()
+    api.task.return_value = dict(id="B", project_id="project", title="Вторая карточка", task_key="EX-2")
+
+    @asynccontextmanager
+    async def connect(_):
+        yield api
+
+    monkeypatch.setattr(bot_module, "connection", connect)
+    await callbacks["attach"](cb)
+    text = msg.answer.await_args.args[0]
+    assert "Вторая карточка" in text and "#EX-2" in text and "комментарием" in text
+    assert store.get(rid)["status"] == "proposed"
+    api.image_comment.assert_not_awaited()

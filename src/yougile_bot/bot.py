@@ -332,10 +332,22 @@ async def run(settings):
         ):
             await callback.answer("Уже обработано или задача недоступна")
             return
+        await callback.answer()
+        try:
+            async with connection(settings) as api:
+                task = await api.task(row["target_task"])
+                service.check_project(task)
+        except Exception as exc:
+            log.warning("Attachment target unavailable id=%s type=%s", rid, type(exc).__name__)
+            await callback.message.answer("Не удалось проверить карточку. Повторите выбор задачи позже.")
+            return
         store.save_proposal(rid, {"destination": "comment"}, "")
         token = store.get(rid)["proposal_token"]
         await callback.message.answer(
-            "Добавить оригиналы комментарием к этой задаче?\n" + service.task_url(row["target_task"]),
+            "Добавить оригиналы комментарием к этой задаче?\n"
+            + task["title"]
+            + "\n"
+            + service.task_url(task["id"], task["task_key"]),
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
                     [InlineKeyboardButton(text="Подтвердить", callback_data=f"confirm:{rid}:{token}:-1")],
@@ -343,7 +355,6 @@ async def run(settings):
                 ]
             ),
         )
-        await callback.answer()
 
     @router.message(F.text | F.voice | F.audio | F.document)
     async def intake(message):

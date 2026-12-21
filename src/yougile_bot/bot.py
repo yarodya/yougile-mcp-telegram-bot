@@ -61,18 +61,23 @@ def planning_error(error, *, is_admin):
     return "Не удалось завершить проверку Inbox и правил. Ничего не записано. Проверьте /health и doctor."
 
 
-def welcome(settings):
+def welcome(settings, *, internal):
     audio = (
         "Можно прислать голосовое или аудиофайл — я распознаю речь."
         if settings.audio_transcription_enabled
         else "Голосовые сейчас не распознаю: пришлите текстовую расшифровку из Telegram."
     )
+    proposal = (
+        "Я проверю похожие задачи и покажу предложение. Вы сможете дополнить существующую "
+        "комментарием или создать отдельную задачу."
+        if internal
+        else "Подготовлю новую задачу по вашему обращению."
+    )
     return (
         "Помогаю оформить проблему или идею в задачу YouGile.\n\n"
         "1. Опишите, кто столкнулся с проблемой, что произошло и какого результата ждёте. "
         "Например: «После оплаты VPN не заработал, приходится писать в поддержку».\n"
-        "2. Я проверю похожие задачи и покажу предложение. Вы сможете дополнить существующую "
-        "комментарием или создать отдельную задачу из исходного обращения.\n"
+        f"2. {proposal}\n"
         "3. Проверьте текст и нажмите кнопку. До подтверждения ничего не записываю. "
         "Кнопка «Отмена» отменяет предложение.\n\n"
         "Скриншот: отправьте фото с описанием или сначала одно или несколько изображений, "
@@ -130,7 +135,7 @@ async def run(settings):
             await message.answer("Доступ не разрешён. Обратитесь к администратору.")
             return
         store.save_user(message.from_user)
-        await message.answer(welcome(settings))
+        await message.answer(welcome(settings, internal=message.from_user.id in settings.allowed_ids))
 
     @router.message(Command("status"))
     async def status(message):
@@ -142,7 +147,7 @@ async def run(settings):
                 "SELECT * FROM requests WHERE user_id=? ORDER BY created DESC LIMIT 5",
                 (message.from_user.id,),
             ).fetchall()
-        await message.answer("\n\n".join(Service.status(dict(r)) for r in rows) or "Обращений пока нет.")
+        await message.answer("\n\n".join(service.user_status(dict(r)) for r in rows) or "Обращений пока нет.")
 
     @router.message(Command("health"))
     async def health(message):
@@ -196,6 +201,8 @@ async def run(settings):
         queued = bool(transcript)
         previous = store.latest(message.from_user.id, message.chat.id, "done")
         target = previous.get("target_task") if previous and not queued else None
+        if not service.can_attach(message.from_user.id, target):
+            target = None
         stage = "download"
         try:
             data = io.BytesIO()
@@ -265,7 +272,9 @@ async def run(settings):
         ):
             await callback.answer("Нет доступа")
             return
-        if not row.get("target_task") or row["status"] != "awaiting_context":
+        if row["status"] != "awaiting_context" or not service.can_attach(
+            row["user_id"], row.get("target_task")
+        ):
             await callback.answer("Уже обработано или задача недоступна")
             return
         store.save_proposal(rid, {}, "")

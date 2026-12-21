@@ -36,6 +36,7 @@ def test_waiting_images_survive_restart_and_are_scoped(store):
 
 async def test_planner_receives_image_and_original_context(settings, store, fake_codex, monkeypatch):
     rid = store.add(1, 1, 1, "Original request")
+    monkeypatch.setenv("TEST_PUBLIC", "1")
     data = io.BytesIO()
     Image.new("RGB", (40, 40), "red").save(data, format="PNG")
     first = inline_image(data.getvalue())
@@ -49,4 +50,4 @@ async def test_planner_receives_image_and_original_context(settings, store, fake
     monkeypatch.setenv("TEST_EXPECT_IMAGES", json.dumps([first.split(",", 1)[1], second.split(",", 1)[1]]))
     monkeypatch.setenv("TEST_EXPECT_REQUEST", "Original request")
     await Planner(settings, store).plan(rid, "Original request")
-    assert json.loads(store.get(rid)["evidence"])["complete"]
+    assert store.get(rid)["evidence"] is None

@@ -46,11 +46,20 @@ async def test_planner_receives_image_and_original_context(settings, store, plan
     store.add_image(rid, 2, second)
     other = store.add(2, 2, 2, "Other user's context")
     store.add_image(other, 3, "data:image/jpeg;name=other.jpg;base64,eA==")
-    await Planner(settings, store, planning.connect).plan(rid, "Original request")
-    assert planning.requests[0]["input"][0]["content"][1:] == planning.requests[1]["input"][0]["content"][1:]
-    content = planning.requests[0]["input"][0]["content"]
+    await Planner(settings, store, planning.connect).prepare(store.get(rid))
+    assert len(planning.requests) == 1
+    content = planning.requests[0]["input"][-1]["content"]
     assert json.loads(content[0]["text"])["request"] == "Original request"
     assert [x["image_url"] for x in content[1:]] == [
         "data:image/jpeg;base64," + v.split(",", 1)[1] for v in (first, second)
     ]
     assert json.loads(store.get(rid)["evidence"])["complete"]
+
+
+async def test_mini_sees_preview_of_relevant_request_only(settings, store, planning):
+    rid = store.add(1, 1, 3, "First")
+    store.add_image(rid, 3, "data:image/jpeg;base64,YWJj")
+    evidence = await Planner(settings, store, planning.connect).search(store.get(rid))
+    assert evidence["matches"]
+    (request,) = planning.requests
+    assert request["input"][0]["content"][1]["image_url"].endswith("YWJj")

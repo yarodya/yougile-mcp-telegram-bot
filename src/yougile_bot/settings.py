@@ -7,7 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
     telegram_bot_token: SecretStr
-    admin_telegram_id: int
+    admin_telegram_id: int = Field(gt=0)
+    report_admin_ids: str = ""
     public_intake: bool = True
     allowed_telegram_ids: str = ""
     openai_api_key: SecretStr = SecretStr("")
@@ -60,6 +61,20 @@ class Settings(BaseSettings):
         if url.query or url.fragment or "REPLACE_ME" in value:
             raise ValueError("Provide your company team URL without query/fragment")
         return value.rstrip("/") + "/"
+
+    @property
+    def report_recipients(self) -> set[int]:
+        return {
+            self.admin_telegram_id,
+            *(int(x.strip()) for x in self.report_admin_ids.split(",") if x.strip()),
+        }
+
+    @field_validator("report_admin_ids")
+    @classmethod
+    def personal_chats(cls, value):
+        if any(int(x.strip()) <= 0 for x in value.split(",") if x.strip()):
+            raise ValueError("Use positive Telegram user IDs")
+        return value
 
     @property
     def allowed_ids(self) -> set[int]:

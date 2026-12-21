@@ -6,64 +6,48 @@ from yougile_bot.errors import OperationError
 from yougile_bot.planner import Planner
 
 
-async def test_direct_api_contract(settings, store, planning):
-    """Запрос содержит только данные для черновика, без полномочий на запись."""
-    rid = store.add(1, 1, 1, "request")
-    result, digest = await Planner(settings, store, planning.connect).plan(rid, "request")
-    search, request = planning.requests
-    assert search["model"] == "gpt-5.4-mini" and request["model"] == "gpt-6.3-astra"
-    assert search["store"] is False and "tools" not in search
-    assert "Original test rules" not in search["instructions"]
-    assert "private" not in json.dumps(search)
-
-    def tasks(body):
-        return json.loads(body["input"][0]["content"][0]["text"])["tasks"]
-
-    assert [t["number"] for t in tasks(search)] == [1, 2]
-    assert [t["id"] for t in tasks(request)] == ["one"]
+async def test_search_limits_fields_and_checks_related(settings, store, planning):
+    rid = store.add(1, 1, 1, "First")
+    evidence = await Planner(settings, store, planning.connect).search(store.get(rid))
+    (request,) = planning.requests
     assert request["store"] is False and "tools" not in request
-    assert request["text"]["format"]["strict"] is True
-    schema = request["text"]["format"]["schema"]
-    fields = schema["$defs"]["AllowedCandidate"]["properties"]
-    assert fields["task_id"]["enum"] == ["one"]
-    assert "Original test rules" in request["instructions"]
-    assert "private" not in json.dumps(request)
-    assert result.stickers.project is None
-    row = store.get(rid)
-    assert row["rules_read_hash"] == row["rules_hash"] == digest
-    assert json.loads(row["evidence"])["related"][0]["id"] == "two"
+    assert "Original test rules" not in json.dumps(request) and "private" not in json.dumps(request)
+    assert len(json.loads(request["input"][0]["content"][0]["text"])["tasks"]) == 2
+    assert evidence["matches"] == [{"id": "one", "task_key": None}]
     planning.api.task.assert_awaited_once_with("two")
 
 
-@pytest.mark.parametrize("ids", [["bad"], ["one", "one"], ["two"]])
-async def test_rejects_invalid_candidates(settings, store, planning, ids):
-    """Задачи из другого проекта и выдуманные или повторяющиеся совпадения не проходят."""
-    rid = store.add(1, 1, 1, "request")
+async def test_other_project_candidate_rejected(settings, store, planning):
+    rid = store.add(1, 1, 1, "First")
     planning.api.task.return_value["project_id"] = "other"
-    planning.proposal["candidates"] = [dict(task_id=k, title="x", comment="x", reason="x") for k in ids]
+    planning.matches = [2]
     with pytest.raises(OperationError):
-        await Planner(settings, store, planning.connect).plan(rid, "request")
+        await Planner(settings, store, planning.connect).search(store.get(rid))
 
 
 async def test_api_quota(settings, store, planning):
     rid = store.add(1, 1, 1, "request")
     planning.status = 429
     with pytest.raises(OperationError) as caught:
-        await Planner(settings, store, planning.connect).plan(rid, "request")
+        await Planner(settings, store, planning.connect).submit(store.get(rid), None)
     assert caught.value.code == "api_quota"
     assert "private" not in str(caught.value)
 
 
-async def test_rules_change_rejected(settings, store, planning):
-    rid = store.add(1, 1, 1, "request")
+async def test_rules_change_rejected(settings, store, planning, monkeypatch):
+    from yougile_bot import planner
 
-    async def changed():
+    original = planner.generate
+
+    async def changed(*args):
+        result = await original(*args)
         (settings.rules_root / settings.rules_entry).write_text("Changed")
-        return []
+        return result
 
-    planning.api.inbox.side_effect = changed
+    monkeypatch.setattr(planner, "generate", changed)
+    rid = store.add(1, 1, 1, "request")
     with pytest.raises(ValueError, match="Rules changed"):
-        await Planner(settings, store, planning.connect).plan(rid, "request")
+        await Planner(settings, store, planning.connect).prepare(store.get(rid))
 
 
 def test_sticker_defaults_are_valid_catalog_states():
@@ -86,7 +70,7 @@ async def test_timeout_does_not_leave_a_proposal(settings, store, planning):
     rid = store.add(1, 1, 1, "request")
     planning.api.inbox.side_effect = TimeoutError()
     with pytest.raises(OperationError) as caught:
-        await Planner(settings, store, planning.connect).plan(rid, "request")
+        await Planner(settings, store, planning.connect).submit(store.get(rid), None)
     assert caught.value.code == "planning_timeout"
     assert not store.get(rid)["proposal"]
     assert not planning.requests
@@ -108,30 +92,45 @@ def test_explicit_links_only():
 async def test_bad_search_stops_before_draft(settings, store, planning, matches):
     """Не передаём в Astra карточки вне списка или повторно."""
     planning.matches = matches
-    rid = store.add(1, 1, 1, "request")
+    rid = store.add(1, 1, 1, "First")
     with pytest.raises(OperationError):
-        await Planner(settings, store, planning.connect).plan(rid, "request")
+        await Planner(settings, store, planning.connect).submit(store.get(rid), None)
     assert len(planning.requests) == 1
 
 
-async def test_empty_inbox_skips_search(settings, store, planning):
-    planning.api.inbox.return_value = []
-    rid = store.add(1, 1, 1, "request")
-    await Planner(settings, store, planning.connect).plan(rid, "request")
-    assert [r["model"] for r in planning.requests] == ["gpt-6.3-astra"]
-
-
-async def test_no_matches_does_not_forward_inbox(settings, store, planning):
+@pytest.mark.parametrize(
+    "public,empty,query,count",
+    [
+        (False, True, "First", 1),
+        (True, False, "First", 1),
+        (False, False, "First", 2),
+        (False, False, "irrelevant", 1),
+    ],
+)
+async def test_draft_without_internal_data(settings, store, planning, public, empty, query, count):
+    if empty:
+        planning.api.inbox.return_value = []
     planning.matches = []
-    rid = store.add(1, 1, 1, "request")
-    await Planner(settings, store, planning.connect).plan(rid, "request")
-    assert json.loads(planning.requests[1]["input"][0]["content"][0]["text"])["tasks"] == []
+    rid = store.add(42 if public else 1, 1, 1, query)
+    await Planner(settings, store, planning.connect).prepare(store.get(rid))
+    if public:
+        planning.api.inbox.assert_not_awaited()
+        planning.api.task.assert_not_awaited()
+    assert len(planning.requests) == count
+    req = planning.requests[-1]
+    assert req["model"] == "gpt-6.3-astra" and req["store"] is False
+    assert req["text"]["format"]["strict"] and "tools" not in req
+    assert "tasks" not in json.loads(req["input"][-1]["content"][0]["text"])
+    assert "private" not in json.dumps(req)
 
 
-async def test_public_planning_skips_internal_tasks(settings, store, planning):
-    rid = store.add(42, 42, 1, "public")
-    result, _ = await Planner(settings, store, planning.connect).plan(rid, "public")
-    planning.api.inbox.assert_not_awaited()
-    planning.api.task.assert_not_awaited()
-    assert not result.candidates
-    assert json.loads(planning.requests[0]["input"][0]["content"][0]["text"])["tasks"] == []
+@pytest.mark.parametrize("word", ["XHTTP", "мониторинг", "алерты"])
+def test_bounded_search(word):
+    from yougile_bot.search import candidates
+
+    tasks = [dict(id=str(i), title="Обычная задача", description="x " * 2000 + word) for i in range(67)]
+    tasks[60]["title"] = word
+    found = candidates(word, tasks)
+    assert len(found) == 8 and found[0]["id"] == "60"
+    assert all(word in x["description"] and len(x["description"]) <= 1200 for x in found)
+    assert not candidates("Платежи", tasks)

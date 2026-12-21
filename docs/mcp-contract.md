@@ -7,10 +7,10 @@ in tests/fixtures/yougile_tools.json; they contain no company or task records.
   nextCursor pagination, items records with technical id and human-readable taskId.
 - get_task_data: id and cursor; full record is under taskFullInfo. Task chat pagination
   is independent of the complete task description and not used to claim Inbox coverage.
-- manage_tasks: exactly one task with id=null and the approved title/description/column;
+- manage_tasks: exactly one task with id=null and the generated title/description and configured column;
   color=primary, complete=null, archived=null. Parse createdTasks, updatedTasks and errors;
   read the resulting card after creation. Never retry an ambiguous write.
-- send_chat_message: chatId, approved plain text, textHtml=null, attachmentUrls=null.
+- send_chat_message: chatId, original plain text for the selected destination, textHtml=null, attachmentUrls=null.
   Require a nonempty messageId as confirmation.
 - get_project_tree: used by doctor when target IDs are not configured.
 
@@ -45,3 +45,11 @@ credentials or tool access. Only the confirmation service can write to YouGile.
 - If description delivery fails, recheck the project and send_chat_message with
   attachmentUrls for the same task. Reuse verified URLs or batch inline originals
   within the tool limit. Require messageId for each batch. Never retry task creation.
+
+
+## Submission boundary
+
+The current Telegram action authorizes one operation. Validate create/comment arguments
+before marking the external write in progress. For comments persist the checked destination
+before sending. For new tasks persist the ID as soon as MCP returns it, before reading back
+the task or setting stickers. Never requeue an ambiguous write or lost Telegram notification.

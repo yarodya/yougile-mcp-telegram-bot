@@ -67,7 +67,6 @@ def planning(settings, monkeypatch):
         proposal={
             "title": "Draft",
             "description": "Facts",
-            "candidates": [],
             "stickers": {"project": None, "parent": None, "source": None},
         },
     )

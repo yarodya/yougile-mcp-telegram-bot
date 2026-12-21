@@ -137,8 +137,10 @@ class Yougile:
         validate(args, self.tools[name].inputSchema)
         return args
 
-    async def call(self, name, args):
+    async def call(self, name, args, *, before_send=None):
         args = self.arguments(name, args)
+        if before_send:
+            before_send()
         result = await asyncio.wait_for(
             self.session.call_tool(
                 name, args, read_timeout_seconds=timedelta(seconds=self.s.mcp_timeout_seconds)
@@ -318,16 +320,16 @@ class Yougile:
         if not isinstance(result, dict) or not result.get("messageId"):
             raise ContractError("Image comment not confirmed")
 
-    async def comment(self, task_id, text):
+    async def comment(self, task_id, text, *, before_send=None):
         args = self.comment_args(task_id, text)
-        raw = await self.call(self.tool_name("comment"), args)
+        raw = await self.call(self.tool_name("comment"), args, before_send=before_send)
         if not isinstance(raw, dict) or not raw.get("messageId"):
             raise ContractError("MCP did not confirm the created comment messageId")
         return raw
 
-    async def create(self, title, description, *, on_created=None):
+    async def create(self, title, description, *, on_created=None, before_send=None):
         name = self.tool_name("create")
-        raw = await self.call(name, self.create_args(title, description))
+        raw = await self.call(name, self.create_args(title, description), before_send=before_send)
         if name == "manage_tasks":
             ids = raw.get("createdTasks", []) if isinstance(raw, dict) else []
             if (

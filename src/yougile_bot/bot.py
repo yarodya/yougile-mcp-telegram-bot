@@ -5,6 +5,8 @@ import json
 import logging
 import time
 import traceback
+import uuid
+from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -12,14 +14,13 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .audio import transcribe
 from .errors import OperationError, api_failure
-from .formatting import task_html_chunks
 from .images import inline_image
+from .models import Proposal
 from .planner import Planner
+from .reports import MSK, attachment, daily, report
 from .service import Service
-from .store import Store
+from .store import EDITABLE, Store
 from .yougile import connection
-
-FORWARD_DELAY = 3.0
 
 log = logging.getLogger(__name__)
 
@@ -32,40 +33,9 @@ def authorized(message, settings):
     )
 
 
-def preview(proposal, rid, token, details=None):
-    if proposal.candidates:
-        text = "Нашёл похожие задачи. Выберите дополнение:\n\n"
-        buttons = []
-        for i, c in enumerate(proposal.candidates):
-            text += f"{i + 1}. {c.title}\n"
-            if details is not None:
-                text += details[c.task_id] + "\n"
-            text += f"Почему: {c.reason}\nКомментарий:\n{c.comment}\n\n"
-            buttons.append(
-                [InlineKeyboardButton(text=f"Дополнить №{i + 1}", callback_data=f"confirm:{rid}:{token}:{i}")]
-            )
-        text += (
-            f"Отдельная новая задача по исходному обращению:\n{proposal.title}\n\n{proposal.description}\n"
-        )
-        buttons.append(
-            [InlineKeyboardButton(text="Создать новую задачу", callback_data=f"confirm:{rid}:{token}:-1")]
-        )
-    else:
-        text = f"Предлагаю создать задачу:\n\n{proposal.title}\n\n{proposal.description}"
-        buttons = [[InlineKeyboardButton(text="Создать задачу", callback_data=f"confirm:{rid}:{token}:-1")]]
-    values = proposal.stickers.values()
-    text += "\n\nСтикеры новой задачи\n" + "\n".join(
-        f"{name} — {value or 'нужно уточнить'}" for name, value in values.items()
-    )
-    if not all(values.values()):
-        buttons[-1][0].text = "Уточнить стикеры новой задачи"
-    buttons.append([InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{rid}:{token}")])
-    return text, InlineKeyboardMarkup(inline_keyboard=buttons)
-
-
 def planning_error(error, *, is_admin):
     if not is_admin:
-        return "Не удалось подготовить предложение. В YouGile ничего не записано. Попробуйте отправить обращение позже."
+        return "Не удалось обработать обращение. В YouGile ничего не записано. Повторите позже."
     if isinstance(error, OperationError):
         return str(error) + " Ничего не записано."
     return "Не удалось завершить проверку Inbox и правил. Ничего не записано. Проверьте /health и doctor."
@@ -77,44 +47,131 @@ def welcome(settings, *, internal):
         if settings.audio_transcription_enabled
         else "Голосовые сейчас не распознаю: пришлите текстовую расшифровку из Telegram."
     )
-    proposal = (
-        "Я проверю похожие задачи и покажу предложение. Вы сможете дополнить существующую "
-        "комментарием или создать отдельную задачу."
-        if internal
-        else "Подготовлю новую задачу по вашему обращению."
-    )
+    search = " Перед созданием проверю похожие задачи и предложу выбор при совпадении." if internal else ""
     return (
-        "Помогаю оформить проблему или идею в задачу YouGile.\n\n"
-        "1. Опишите, кто столкнулся с проблемой, что произошло и какого результата ждёте. "
-        "Например: «После оплаты VPN не заработал, приходится писать в поддержку».\n"
-        f"2. {proposal}\n"
-        "3. Проверьте текст и нажмите кнопку. До подтверждения ничего не записываю. "
-        "Кнопка «Отмена» отменяет предложение.\n\n"
-        "Скриншот: отправьте фото с описанием или сначала одно или несколько изображений, "
-        "затем текст проблемы. Без текста сохраню фото и попрошу контекст. "
-        "После создания задачи отправьте фото без подписи и выберите добавление к последней задаче; "
-        "покажу ссылку и попрошу подтвердить. В новой задаче снимки появятся в описании, в существующей — в комментарии. Перешлите несколько сообщений подряд — через 3 секунды тишины соберу их в одно обращение. Для сохранения качества отправляйте файл.\n\n"
+        "Соберите одну проблему в одном обращении. Присылайте текст, пересылки и снимки по частям. "
+        "Когда всё готово, нажмите «Да, создать задачу». До подтверждения ничего не записываю в YouGile."
+        + search
+        + " Верну ссылку на задачу. Для смены темы отмените открытое обращение. "
         + audio
-        + "\n\nОдна проблема — одно обращение. /status — ваши последние обращения и ссылки на задачи. "
-        "/start — эта инструкция. Исходные сообщения и изображения сохраняются для обработки обращения."
+        + " /status — продолжить или найти ссылку. Сообщения и снимки сохраняются для обработки."
     )
 
 
-async def send_long(bot, chat_id, text, **last_kwargs):
-    for start in range(0, len(text), 3500):
-        kwargs = last_kwargs if start + 3500 >= len(text) else {}
-        await bot.send_message(chat_id, text[start : start + 3500], **kwargs)
+def controls(row, service):
+    buttons = []
 
-
-async def send_preview(bot, chat_id, text, keyboard):
-    chunks = task_html_chunks(text)
-    for i, chunk in enumerate(chunks):
-        await bot.send_message(
-            chat_id,
-            chunk,
-            parse_mode="HTML",
-            reply_markup=keyboard if i == len(chunks) - 1 else None,
+    def button(label, action):
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=label, callback_data=f"intake:{row['id']}:{row['proposal_token']}:{action}"
+                )
+            ]
         )
+
+    if row["status"] == "legacy":
+        text = "Осталось незавершённое обращение. Продолжить последнее или отменить? Новые материалы пришлите после выбора."
+        button("➕ Продолжить последнее", "more")
+    elif row["status"] in EDITABLE:
+        text = "Всё собрали?"
+        if row["status"] == "stickers":
+            _, name, values = Proposal.model_validate_json(row["proposal"]).stickers.missing(
+                json.loads(row["evidence"])["catalog"]
+            )
+            text = f"Выберите «{name}». Когда все стикеры выбраны, создам задачу."
+            for i, value in enumerate(values):
+                button("🏷 " + value, f"pick-{i}")
+        elif row["status"] == "matches" and row["user_id"] in service.s.allowed_ids:
+            text = "Нашёл похожие задачи. Куда добавить материалы?"
+            for i, task in enumerate(json.loads(row["evidence"])["matches"]):
+                text += f"\n{i + 1}. " + service.task_url(task["id"], task.get("task_key"))
+                button(f"📝 Добавить комментарием к №{i + 1}", str(i))
+            button("🆕 Создать отдельную задачу", "new")
+        elif row["status"] == "matches":
+            text = "Права изменились. Вернитесь к сбору материалов."
+        elif row["transcript"]:
+            button("✅ Да, создать задачу", "create")
+        else:
+            text = "Пришлите описание проблемы или ещё снимки."
+            if service.can_attach(row["user_id"], row["target_task"]):
+                text += "\nМожно добавить снимки комментарием к " + service.task_url(row["target_task"])
+                button("📎 Добавить к этой задаче", "attach")
+        button(
+            "➕ Нет, дополнить"
+            if row["status"] == "awaiting_context" and row["transcript"]
+            else "➕ Дополнить обращение",
+            "more",
+        )
+    else:
+        return (
+            "Уже обрабатываю обращение. Дождитесь результата и отправьте новые материалы ещё раз. /status",
+            None,
+        )
+    if row.get("error"):
+        text = row["error"] + "\n" + text
+    button("❌ Отменить", "cancel")
+    return text, InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+async def prompt(message, row, service):
+    text, buttons = controls(row, service)
+    try:
+        if row.get("controls_id") and buttons:
+            try:
+                await message.bot.edit_message_text(
+                    text,
+                    chat_id=row["chat_id"],
+                    message_id=row["controls_id"],
+                    reply_markup=buttons,
+                    disable_web_page_preview=True,
+                )
+                return
+            except Exception as exc:
+                log.info("Refresh controls failed id=%s type=%s", row["id"], type(exc).__name__)
+        sent = await message.answer(text, reply_markup=buttons, disable_web_page_preview=True)
+        if buttons and isinstance(sent.message_id, int):
+            service.store.patch(row["id"], controls_id=sent.message_id)
+    except Exception as exc:
+        log.warning("Intake acknowledgement failed id=%s type=%s", row["id"], type(exc).__name__)
+
+
+async def process(row, store, planner, service, bot):
+    rid, uid = row["id"], row["user_id"]
+    if not store.claim(rid, uid, "queued", "planning", row["choice"], token=row["proposal_token"]):
+        return
+    if not service.s.public_intake and uid not in service.s.allowed_ids:
+        store.patch(rid, status="cancelled", error="Доступ отозван.")
+        return
+    try:
+        result = await planner.submit(row, service)
+    except Exception as exc:
+        log.warning("Submission failed id=%s type=%s", rid, type(exc).__name__)
+        saved = store.get(rid)
+        if saved["status"] in ("writing", "uncertain", "done"):
+            if saved["status"] == "writing":
+                store.patch(rid, status="uncertain", error="Проверьте запись в YouGile.")
+            result = service.user_status(store.get(rid))
+        else:
+            result = planning_error(exc, is_admin=uid == service.s.admin_telegram_id)
+            store.patch(rid, status="awaiting_context", error=result)
+    saved = store.get(rid)
+    buttons = None
+    if saved["status"] in EDITABLE:
+        if result and not saved["error"]:
+            store.patch(rid, error=result)
+        question, buttons = controls(saved, service)
+        result = (result + "\n" if result and result != saved["error"] else "") + question
+    elif saved["status"] == "done":
+        result = saved["result"]
+    try:
+        sent = await bot.send_message(
+            row["chat_id"], result, reply_markup=buttons, disable_web_page_preview=True
+        )
+        if buttons and isinstance(sent.message_id, int):
+            service.store.patch(rid, controls_id=sent.message_id)
+    except Exception as exc:
+        log.warning("Result delivery failed id=%s type=%s", rid, type(exc).__name__)
 
 
 async def run(settings):
@@ -137,7 +194,6 @@ async def run(settings):
     bot = Bot(settings.telegram_bot_token.get_secret_value())
     router = Router()
     wake = asyncio.Event()
-    busy = asyncio.Lock()
 
     @router.message(CommandStart())
     async def start(message):
@@ -147,17 +203,43 @@ async def run(settings):
         store.save_user(message.from_user)
         await message.answer(welcome(settings, internal=message.from_user.id in settings.allowed_ids))
 
+    @router.message(Command("cost"))
+    async def cost(message):
+        if message.chat.type == "private" and message.from_user.id in settings.report_recipients:
+            day = datetime.now(MSK).date()
+            text = report(store, day)
+            if len(text) > 4000:
+                await message.answer_document(attachment(text, day))
+            else:
+                await message.answer(text)
+
     @router.message(Command("status"))
     async def status(message):
         if not authorized(message, settings):
             return
         store.save_user(message.from_user)
+        row = store.active(message.from_user.id)
         with store.connect() as db:
             rows = db.execute(
-                "SELECT * FROM requests WHERE user_id=? ORDER BY created DESC LIMIT 5",
+                "SELECT * FROM requests WHERE user_id=? AND (result IS NOT NULL OR status='uncertain') ORDER BY updated DESC LIMIT 5",
                 (message.from_user.id,),
             ).fetchall()
-        await message.answer("\n\n".join(service.user_status(dict(r)) for r in rows) or "Обращений пока нет.")
+        if rows or not row:
+            await message.answer(
+                "\n\n".join(service.user_status(dict(r)) for r in rows) or "Обращений пока нет.",
+                disable_web_page_preview=True,
+            )
+        if row:
+            if row.get("controls_id"):
+                try:
+                    await bot.edit_message_reply_markup(
+                        chat_id=row["chat_id"], message_id=row["controls_id"], reply_markup=None
+                    )
+                except Exception as exc:
+                    log.info("Previous controls unavailable type=%s", type(exc).__name__)
+            current = store.active(message.from_user.id)
+            if current:
+                await prompt(message, {**current, "controls_id": None}, service)
 
     @router.message(Command("health"))
     async def health(message):
@@ -175,41 +257,6 @@ async def run(settings):
             f"Бот работает. MCP подключён, доступно инструментов: {count}.\n{auth}\nРаспознавание аудио: {audio}."
         )
 
-    timers = {}
-
-    def collecting(message):
-        return store.latest(message.from_user.id, message.chat.id, "collecting")
-
-    def defer(message, rid):
-        async def finish():
-            await asyncio.sleep(FORWARD_DELAY)
-            timers.pop(rid, None)
-            row = store.get(rid)
-            if not row or row["status"] != "collecting":
-                return
-            queued = bool(row["transcript"]) and not row["error"]
-            status = "queued" if queued else "awaiting_context"
-            if not store.claim(rid, row["user_id"], "collecting", status):
-                return
-            if queued:
-                wake.set()
-            try:
-                if queued:
-                    await message.answer(
-                        f"Принял пересылку как одно обращение {rid}. Изображений — {len(store.originals(rid))}."
-                    )
-                elif not row["error"]:
-                    await ask_context(message, rid, row["target_task"])
-            except Exception as exc:
-                log.warning("Batch acknowledgement failed id=%s error_type=%s", rid, type(exc).__name__)
-
-        cancel_timer(rid)
-        timers[rid] = asyncio.create_task(finish())
-
-    def cancel_timer(rid):
-        if task := timers.pop(rid, None):
-            task.cancel()
-
     @router.message(F.photo | (F.document.mime_type.startswith("image/")))
     async def image_intake(message):
         if not authorized(message, settings):
@@ -219,17 +266,13 @@ async def run(settings):
         if file.file_size is None or file.file_size > 10_000_000:
             await message.answer("Пришлите изображение до 10 МБ.")
             return
-        batch = collecting(message)
-        waiting = batch or store.latest(message.from_user.id, message.chat.id, "awaiting_context")
-        current = (
-            None
-            if waiting or message.forward_origin
-            else store.latest(message.from_user.id, message.chat.id, "proposed")
-        )
-        if current and current.get("target_task"):
-            current = None
-        if current:
-            waiting = current
+        waiting = store.active(message.from_user.id)
+        if waiting and waiting["status"] not in EDITABLE:
+            return await prompt(message, waiting, service)
+        transcript = ((waiting["transcript"] if waiting else "") + "\n" + (message.caption or "")).strip()
+        if len(transcript) > 12000:
+            await message.answer("Сократите описание до 12 000 символов.")
+            return
         if waiting and len(store.images(waiting["id"])) >= 10:
             await message.answer("До 10 изображений на обращение. Пришлите контекст текстом.")
             return
@@ -241,11 +284,7 @@ async def run(settings):
         )
         if not rid:
             return
-        cancel_timer(rid)
-        original = waiting["transcript"] if waiting else ""
-        transcript = (original + "\n" + (message.caption or "")).strip()
-        queued = bool(transcript)
-        target = store.last_destination(message.from_user.id, message.chat.id) if not queued else None
+        target = store.last_destination(message.from_user.id, message.chat.id) if not transcript else None
         if not service.can_attach(message.from_user.id, target):
             target = None
         stage = "download"
@@ -264,7 +303,7 @@ async def run(settings):
                 message.message_id,
                 encoded,
                 transcript=transcript,
-                status="collecting" if message.forward_origin else "queued" if queued else "awaiting_context",
+                status="awaiting_context",
                 target_task=target,
             )
         except Exception as exc:
@@ -282,79 +321,12 @@ async def run(settings):
                 ),
             )
             store.fail_image(message.chat.id, message.message_id)
-            if batch:
-                store.patch(rid, status="awaiting_context")
+
             await message.answer(
                 "Не удалось принять изображение. Пришлите фото или файл PNG, JPEG, WebP или GIF."
             )
             return
-        if message.forward_origin:
-            defer(message, rid)
-            return
-        if queued:
-            wake.set()
-            await message.answer("Изображение и контекст приняты. Подготовлю предложение.")
-            return
-        await ask_context(message, rid, target)
-
-    async def ask_context(message, rid, target):
-        buttons = None
-        if target:
-            buttons = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [InlineKeyboardButton(text="Добавить к последней задаче", callback_data=f"attach:{rid}")]
-                ]
-            )
-        await message.answer(
-            "Изображение сохранено. Опишите проблему следующим сообщением — подготовлю задачу. Можно прислать ещё изображения."
-            + (
-                " Или добавьте его как проявление проблемы к последней задаче кнопкой ниже."
-                if buttons
-                else ""
-            ),
-            reply_markup=buttons,
-        )
-
-    @router.callback_query(F.data.startswith("attach:"))
-    async def attach(callback):
-        rid = callback.data.split(":", 1)[1]
-        row = store.get(rid)
-        if (
-            not callback.message
-            or not row
-            or row["user_id"] != callback.from_user.id
-            or not authorized(callback.message.model_copy(update={"from_user": callback.from_user}), settings)
-        ):
-            await callback.answer("Нет доступа")
-            return
-        if row["status"] != "awaiting_context" or not service.can_attach(
-            row["user_id"], row.get("target_task")
-        ):
-            await callback.answer("Уже обработано или задача недоступна")
-            return
-        await callback.answer()
-        try:
-            async with connection(settings) as api:
-                task = await api.task(row["target_task"])
-                service.check_project(task)
-        except Exception as exc:
-            log.warning("Attachment target unavailable id=%s type=%s", rid, type(exc).__name__)
-            await callback.message.answer("Не удалось проверить карточку. Повторите выбор задачи позже.")
-            return
-        store.save_proposal(rid, {"destination": "comment"}, "")
-        token = store.get(rid)["proposal_token"]
-        await callback.message.answer(
-            "Добавить оригиналы комментарием к этой задаче?\n"
-            + task["title"]
-            + "\n"
-            + service.task_url(task["id"], task["task_key"]),
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [InlineKeyboardButton(text="Подтвердить", callback_data=f"confirm:{rid}:{token}:-1")],
-                    [InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{rid}:{token}")],
-                ]
-            ),
-        )
+        await prompt(message, store.get(rid), service)
 
     @router.message(F.text | F.voice | F.audio | F.document)
     async def intake(message):
@@ -364,51 +336,30 @@ async def run(settings):
         store.save_user(message.from_user)
         if message.text and message.text.startswith("/"):
             return
-        batch = collecting(message)
-        if not batch and len(store.pending()) >= settings.max_pending_requests:
-            await message.answer("Очередь заполнена. Попробуйте позже.")
-            return
+        waiting = store.active(message.from_user.id)
+        if waiting and waiting["status"] not in EDITABLE:
+            return await prompt(message, waiting, service)
         text = (message.text or "").strip()
-        waiting = batch or store.latest(message.from_user.id, message.chat.id, "awaiting_context")
         context = waiting["transcript"] if waiting else ""
-        if context and text:
-            text = context + ("\n" if message.forward_origin else "\nУточнение: ") + text
-        if len(text) > 12000:
+        combined = (context + "\n" + text).strip()
+        if len(combined) > 12000:
             await message.answer("Сократите обращение до 12 000 символов.")
             return
         rid = store.accept_message(
             message,
-            text,
+            combined,
             existing_id=waiting["id"] if waiting else None,
-            status="collecting"
-            if text and message.forward_origin
-            else "queued"
-            if text
-            else "receiving_context"
-            if waiting
-            else "receiving",
+            status="awaiting_context" if text else "receiving_context" if waiting else "receiving",
         )
         if not rid:
             return
-        cancel_timer(rid)
-        if message.forward_origin and text:
-            defer(message, rid)
-            return
-        log.info("Intake id=%s type=%s forwarded=%s", rid, message.content_type, bool(message.forward_origin))
         if text:
-            wake.set()
-        try:
-            await message.answer(
-                f"Принял обращение {rid}. Обрабатываю.", reply_to_message_id=message.message_id
-            )
-        except Exception as exc:
-            log.warning("Intake acknowledgement failed id=%s error_type=%s", rid, type(exc).__name__)
-        if text:
-            return
+            return await prompt(message, store.get(rid), service)
         try:
             file = message.voice or message.audio or message.document
             log.info("Transcription started id=%s bytes=%s", rid, file.file_size)
-            text = await transcribe(bot, file, settings, request_id=rid)
+            text = await transcribe(bot, file, settings, request_id=rid, store=store)
+            text = "\n".join(part for part in (context, message.caption, text.strip()) if part)
             if len(text) > 12000:
                 raise ValueError("Transcript exceeds limit")
             log.info("Transcription completed id=%s chars=%s", rid, len(text))
@@ -425,130 +376,69 @@ async def run(settings):
             )
             if failure:
                 error = str(failure)
-            store.patch(rid, status="awaiting_context" if waiting else "failed", error=error)
+            store.patch(rid, status=waiting["status"] if waiting else "failed", error=error)
             await message.answer(error)
             return
         store.patch(
             rid,
-            status="collecting" if message.forward_origin else "queued",
-            transcript=(context + "\n" + text).strip(),
+            status="awaiting_context",
+            transcript=text,
             target_task=None,
+            proposal=None,
+            evidence=None,
+            proposal_token=uuid.uuid4().hex[:10],
+            error=None,
         )
-        if message.forward_origin:
-            defer(message, rid)
-            return
-        wake.set()
-        await send_long(bot, message.chat.id, "Распознал:\n" + text)
+        await prompt(message, store.get(rid), service)
 
-    @router.callback_query(F.data.startswith("retry:"))
-    async def retry(callback):
+    @router.callback_query(F.data.startswith("intake:"))
+    async def action(callback):
+        msg = callback.message
+        uid = callback.from_user.id
+        parts = callback.data.split(":")
         if (
-            not callback.message
-            or callback.message.chat.type != "private"
-            or (not settings.public_intake and callback.from_user.id not in settings.allowed_ids)
+            not msg
+            or msg.chat.type != "private"
+            or len(parts) != 4
+            or (not settings.public_intake and uid not in settings.allowed_ids)
         ):
-            await callback.answer("Нет доступа", show_alert=True)
+            await callback.answer("Нет доступа")
             return
-        rid = callback.data.split(":", 1)[1]
-        if not store.retry_planning(
-            rid, callback.from_user.id, callback.message.chat.id, settings.max_pending_requests
-        ):
-            await callback.answer("Повтор недоступен или очередь заполнена.")
-            return
-        wake.set()
-        await callback.answer("Повторно подготовлю предложение.")
-        await callback.message.edit_reply_markup(reply_markup=None)
-
-    @router.callback_query(F.data.startswith("cancel:"))
-    async def cancel(callback):
-        if not callback.message or not authorized(
-            callback.message.model_copy(update={"from_user": callback.from_user}), settings
-        ):
-            await callback.answer("Нет доступа", show_alert=True)
-            return
-        _, rid, token = callback.data.split(":")
-        if store.claim(rid, callback.from_user.id, "proposed", "cancelled", token=token):
-            await callback.message.edit_reply_markup(reply_markup=None)
-            await callback.answer("Отменено")
-        else:
-            await callback.answer("Уже обработано")
-
-    @router.callback_query(F.data.startswith("confirm:"))
-    async def confirm(callback):
-        if (
-            not callback.message
-            or callback.message.chat.type != "private"
-            or (not settings.public_intake and callback.from_user.id not in settings.allowed_ids)
-        ):
-            await callback.answer("Нет доступа", show_alert=True)
-            return
-        await callback.answer("Проверяю перед записью")
-        try:
-            _, rid, token, choice = callback.data.split(":")
-            choice = int(choice)
-        except (ValueError, TypeError):
-            return
-        # Serialize planning and confirmation against the same Inbox.
-        async with busy:
-            result = await service.confirm(rid, callback.from_user.id, choice, token)
+        _, rid, token, op = parts
         row = store.get(rid)
-        if row and row["user_id"] == callback.from_user.id and row["status"] != "proposed":
-            with contextlib.suppress(Exception):
-                await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer(result)
-        wake.set()
+        if (
+            not row
+            or row["user_id"] != uid
+            or row["chat_id"] != msg.chat.id
+            or (
+                row["status"] == "matches"
+                and op not in ("more", "cancel")
+                and uid not in settings.allowed_ids
+            )
+            or not store.decide(row, token, op, settings.max_pending_requests)
+        ):
+            await callback.answer("Кнопка устарела или очередь заполнена. Проверьте /status.")
+            return
+        store.patch(rid, controls_id=None)
+        if op not in ("cancel", "more"):
+            wake.set()
+        await callback.answer({"cancel": "Отменено", "more": "Пришлите детали"}.get(op, "Обрабатываю"))
+        try:
+            await msg.edit_reply_markup(reply_markup=None)
+        except Exception as exc:
+            log.info("Cannot remove old buttons id=%s type=%s", rid, type(exc).__name__)
+        if op == "more":
+            await prompt(msg, store.get(rid), service)
+
+    @router.callback_query()
+    async def obsolete(callback):
+        await callback.answer("Кнопка устарела. Откройте /status.")
 
     async def worker():
         while True:
             wake.clear()
             for row in store.pending():
-                async with busy:
-                    if not store.claim(row["id"], row["user_id"], "queued", "planning"):
-                        continue
-                    try:
-                        proposal, digest = await planner.plan(row["id"], row["transcript"])
-                        store.save_proposal(row["id"], proposal.model_dump(), digest)
-                        saved = store.get(row["id"])
-                        details = None
-                        if proposal.candidates:
-                            details = service.candidate_details(json.loads(saved["evidence"]))
-                        text, keyboard = preview(proposal, row["id"], saved["proposal_token"], details)
-                        if store.originals(row["id"]):
-                            text += "\nОригиналы добавлю в описание новой задачи. Для существующей задачи или при сбое отправлю их комментарием."
-                        await send_preview(bot, row["chat_id"], text, keyboard)
-                    except Exception as exc:
-                        log.warning(
-                            "Planning failed for %s (%s) code=%s",
-                            row["id"],
-                            type(exc).__name__,
-                            exc.code if isinstance(exc, OperationError) else "planning_failed",
-                        )
-                        error = planning_error(exc, is_admin=row["user_id"] == settings.admin_telegram_id)
-                        retryable = isinstance(exc, OperationError) and exc.code in {
-                            "api_quota",
-                            "api_rate_limit",
-                            "planning_timeout",
-                            "api_network",
-                            "planning_incomplete",
-                            "planning_failed",
-                            "unknown_candidate",
-                            "duplicate_candidate",
-                        }
-                        status = "planning_retryable" if retryable else "failed"
-                        store.patch(row["id"], status=status, error=error)
-                        keyboard = None
-                        if retryable:
-                            keyboard = InlineKeyboardMarkup(
-                                inline_keyboard=[
-                                    [
-                                        InlineKeyboardButton(
-                                            text="🔄 Повторить подготовку", callback_data=f"retry:{row['id']}"
-                                        )
-                                    ]
-                                ]
-                            )
-                        with contextlib.suppress(Exception):
-                            await bot.send_message(row["chat_id"], error, reply_markup=keyboard)
+                await process(row, store, planner, service, bot)
             await wake.wait()
 
     async def heartbeat():
@@ -558,7 +448,7 @@ async def run(settings):
 
     dp = Dispatcher()
     dp.include_router(router)
-    work = beat = polling = None
+    work = beat = polling = reports = None
     try:
         await bot.get_me()
         async with connection(settings) as api:
@@ -566,6 +456,7 @@ async def run(settings):
             await api.inbox()
         work = asyncio.create_task(worker())
         beat = asyncio.create_task(heartbeat())
+        reports = asyncio.create_task(daily(bot, store, settings))
         await bot.send_message(
             settings.admin_telegram_id, "Бот постановки задач запущен / перезапущен. MCP подключён."
         )
@@ -573,11 +464,11 @@ async def run(settings):
         polling = asyncio.create_task(
             dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types(), handle_as_tasks=False)
         )
-        completed, _ = await asyncio.wait([work, beat, polling], return_when=asyncio.FIRST_COMPLETED)
+        completed, _ = await asyncio.wait([work, beat, polling, reports], return_when=asyncio.FIRST_COMPLETED)
         for task in completed:
             task.result()
     finally:
-        for task in (polling, work, beat, *timers.values()):
+        for task in (polling, work, beat, reports):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

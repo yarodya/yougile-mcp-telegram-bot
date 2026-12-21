@@ -63,3 +63,43 @@ async def test_temp_audio_removed_after_download_failure(settings):
     with pytest.raises(ConnectionError):
         await transcribe(SimpleNamespace(download=download), SimpleNamespace(file_size=4), settings)
     assert not list(settings.data_dir.glob("audio-*"))
+
+
+async def test_real_transcription_usage_saved(settings, store):
+    from openai.types.audio.transcription import Transcription
+
+    rid = store.add(1, 1, 1)
+
+    async def download(_, destination, **kwargs):
+        destination.write_bytes(b"test")
+
+    result = Transcription.model_validate(
+        {
+            "text": "распознано",
+            "usage": {
+                "type": "tokens",
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "input_token_details": {"audio_tokens": 800, "text_tokens": 200},
+            },
+        }
+    )
+    client = AsyncMock()
+    client.__aenter__.return_value.audio.transcriptions.create.return_value = result
+    with patch("yougile_bot.audio.AsyncOpenAI", return_value=client):
+        await transcribe(
+            SimpleNamespace(download=download),
+            SimpleNamespace(file_size=4, file_name="test.ogg"),
+            settings,
+            rid,
+            store=store,
+        )
+    with store.connect() as db:
+        event = db.execute("SELECT * FROM usage_events").fetchone()
+    assert (event["request_id"], event["model"], event["audio"], event["cost_nano"]) == (
+        rid,
+        "gpt-4o-mini-transcribe",
+        800,
+        3150000,
+    )

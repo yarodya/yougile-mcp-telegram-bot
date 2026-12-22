@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from urllib.parse import quote
 
 from .card import DescriptionFailure, comment_batches, insert_images, manifestation, upload_originals
@@ -30,21 +31,6 @@ class Service:
 
     def task_url(self, task_id, task_key=None):
         return self.s.yougile_team_url + "#" + quote(task_key or task_id, safe="")
-
-    def candidate_details(self, evidence):
-        details = {}
-        for task in evidence["tasks"] + evidence["related"]:
-            raw = task["raw"]
-            column = raw.get("columnTitle")
-            if not column and task["column_id"] == self.s.yougile_inbox_id:
-                column = "Inbox"
-            complete = raw.get("complete")
-            status = "неизвестен"
-            if isinstance(complete, bool):
-                status = "выполнена" if complete else "не выполнена"
-            url = self.task_url(task["id"], task.get("task_key"))
-            details[task["id"]] = f"Колонка: {column or 'неизвестна'}\nСтатус: {status}\n{url}"
-        return details
 
     def can_attach(self, user_id, task_id):
         return bool(task_id) and (
@@ -97,7 +83,7 @@ class Service:
             paths = self.store.originals(rid)
             saved_proposal = json.loads(row["proposal"])
             if paths and not self.s.yougile_rest_token.get_secret_value().strip():
-                self.store.patch(rid, status="proposed")
+                self.store.patch(rid, status="awaiting_context")
                 return "Отправка снимков не настроена (YOUGILE_REST_TOKEN). Записи не было. После настройки повторите подтверждение."
             if row.get("target_task"):
                 if not self.can_attach(user_id, row["target_task"]):
@@ -109,48 +95,51 @@ class Service:
                 async with self.connect(self.s) as api:
                     actual = await api.task(row["target_task"])
                     self.check_project(actual)
+                    if actual["id"] != row["target_task"]:
+                        raise ValueError("Unexpected attachment target")
                     url = self.task_url(actual["id"], actual.get("task_key"))
                     self.store.patch(rid, status="writing", result=url)
                     stage = "отправка изображений комментарием"
                     destination = await self.deliver_images(api, rid, actual, paths)
                     self.store.patch(rid, status="done", result=url, error=None)
                     return f"Изображения добавлены {destination} задачи: {url}"
-            saved_proposal.pop("question", None)  # Drafts saved by earlier versions.
-            if "stickers" not in saved_proposal:
-                self.store.patch(rid, status="queued")
-                return "В черновике нет стикеров. Подготовлю новый для подтверждения."
-            proposal = Proposal.model_validate(saved_proposal)
-            if choice < -1 or choice >= len(proposal.candidates):
+            evidence = json.loads(row["evidence"])
+            if evidence.get("internal", True) != internal or (choice >= 0 and not internal):
+                self.store.patch(rid, status="awaiting_context", proposal=None, evidence=None)
+                return "Права изменились. Проверьте обращение."
+            if choice == -1:
+                if "stickers" not in saved_proposal:
+                    self.store.patch(rid, status="awaiting_context", proposal=None)
+                    return "Не удалось определить стикеры. Уточните обращение."
+                proposal = Proposal.model_validate(saved_proposal)
+            elif not 0 <= choice < len(evidence["matches"]):
                 raise ValueError("Invalid choice")
-            evidence = json.loads(row["evidence"] or "{}")
-            if evidence.get("internal", True) != internal or (not internal and proposal.candidates):
-                self.store.patch(rid, status="queued", proposal=None, evidence=None)
-                return "Подготовлю новый черновик с учётом текущих прав."
             async with self.connect(self.s) as api:
                 # Recheck before writing: a colleague may have added a task after the proposal.
                 current = await api.inbox() if internal else []
                 if fingerprint(current) != fingerprint(evidence["tasks"]):
-                    self.store.patch(rid, status="queued", error=None)
-                    return "Inbox изменился. Проверяю дубли заново; появится новое предложение."
+                    self.store.patch(rid, status="awaiting_context", error=None)
+                    return "Inbox изменился. Запустите проверку ещё раз."
                 if choice >= 0:
-                    candidate = proposal.candidates[choice]
+                    candidate_id = evidence["matches"][choice]["id"]
                     known = next(
-                        t for t in evidence["tasks"] + evidence["related"] if t["id"] == candidate.task_id
+                        t for t in evidence["tasks"] + evidence["related"] if t["id"] == candidate_id
                     )
-                    actual = await api.task(candidate.task_id)
+                    actual = await api.task(candidate_id)
                     self.check_project(actual)
                     if (
-                        fingerprint([known]) != fingerprint([actual])
+                        actual["id"] != candidate_id
+                        or fingerprint([known]) != fingerprint([actual])
                         or known["column_id"] != actual["column_id"]
                         or known["raw"].get("complete") != actual["raw"].get("complete")
                     ):
-                        self.store.patch(rid, status="queued", error=None)
-                        return "Карточка изменилась. Подготовлю новое предложение."
+                        self.store.patch(rid, status="awaiting_context", error=None)
+                        return "Карточка изменилась. Проверьте совпадения ещё раз."
                 if choice == -1:
-                    catalog = await api.catalog(current)
+                    catalog = self.s.catalog_for_sender(await api.catalog(current), user_id)
                     if catalog != evidence.get("catalog"):
-                        self.store.patch(rid, status="queued")
-                        return "Стикеры изменились. Обновлю предложение."
+                        self.store.patch(rid, status="awaiting_context")
+                        return "Стикеры изменились. Уточните обращение."
                     missing = [
                         name
                         for name, value in proposal.stickers.values().items()
@@ -158,18 +147,28 @@ class Service:
                     ]
                     if missing:
                         self.store.patch(rid, status="awaiting_context")
-                        return "Уточните в следующем сообщении и подтвердите новый черновик.\n" + "\n".join(
+                        return "Уточните в следующем сообщении.\n" + "\n".join(
                             name + " — " + ", ".join(catalog[name]["states"]) for name in missing
                         )
                     selected = {catalog[name]["id"]: v for name, v in proposal.stickers.values().items()}
                 urls = await self.upload(rid, paths) if paths and choice == -1 else []
-                description = proposal.description
-                if urls and len(urls) == len(paths):
-                    description = insert_images(description, urls)
-                self.store.patch(rid, status="writing")
+                description = proposal.description if choice == -1 else ""
+                if paths and choice == -1:
+                    description = insert_images(
+                        description, urls if len(urls) == len(paths) else [], generated=True
+                    )
                 if choice >= 0:
-                    await api.comment(candidate.task_id, candidate.comment)
-                    task_id = candidate.task_id
+
+                    def mark_comment():
+                        self.store.patch(
+                            rid,
+                            status="writing",
+                            target_task=candidate_id,
+                            result=self.task_url(candidate_id, actual.get("task_key")),
+                        )
+
+                    await api.comment(candidate_id, row["transcript"], before_send=mark_comment)
+                    task_id = candidate_id
                     task_key = actual.get("task_key")
                     text = "Добавлен комментарий"
                 else:
@@ -179,11 +178,20 @@ class Service:
                         stage = "чтение созданной задачи, стикеры не отправлены" + (
                             ", снимки не проверены" if paths else ""
                         )
-                        self.store.patch(rid, target_task=task_id, result=self.task_url(task_id))
+                        self.store.patch(
+                            rid, target_task=task_id, result=self.task_url(task_id), card_created=time.time()
+                        )
 
-                    created = await api.create(proposal.title, description, on_created=remember)
+                    created = await api.create(
+                        proposal.title,
+                        description,
+                        on_created=remember,
+                        before_send=lambda: self.store.patch(rid, status="writing"),
+                    )
                     task_id = created["id"]
                     task_key = created.get("task_key")
+                    if self.store.get(rid)["card_created"] is None:
+                        remember(task_id)
                     text = "Создана задача"
                 url = self.task_url(task_id, task_key)
                 self.store.patch(rid, target_task=task_id, result=url)
@@ -251,7 +259,7 @@ class Service:
                 error = (
                     f"Не удалось подтвердить запись ({stage}). Проверьте карточку. Повторно задачу не создаю."
                 )
-            self.store.patch(rid, status="uncertain" if writing else "failed", error=error)
+            self.store.patch(rid, status="uncertain" if writing else "awaiting_context", error=error)
             return error + (" " + saved["result"] if saved.get("result") else "")
 
     def check_project(self, task):

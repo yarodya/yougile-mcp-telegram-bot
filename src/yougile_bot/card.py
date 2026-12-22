@@ -62,8 +62,26 @@ def manifestation(html):
     return end, [url for pos, url in parsed.images if start <= pos < end]
 
 
-def insert_images(html, urls):
+def insert_images(html, urls, *, generated=False):
     blocks = "".join(f'<p><img src="{escape(url, quote=True)}"></p>' for url in urls)
+    if generated:
+        # Only model-generated drafts have a section reserved for originals.
+        # A bold field label inside a paragraph is not the next task section.
+        headings = Description(html).headings
+        start = next((pos for pos, title in headings if title == "проявление проблемы"), None)
+        if start is not None:
+            end = next(
+                (
+                    pos
+                    for pos, title in headings
+                    if pos > start and title in {"цель", "предложение решения", "dofd", "проблема"}
+                ),
+                len(html),
+            )
+            section = "<p><strong>Проявление проблемы</strong></p>" + blocks if urls else ""
+            return html[:start] + section + html[end:]
+        if not urls:
+            return html
     end, _ = manifestation(html)
     if end is None:
         end = next(

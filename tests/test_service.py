@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from yougile_bot.models import Candidate, Proposal
+from yougile_bot.models import Proposal
 from yougile_bot.service import Service
 
 TASK = {
@@ -43,13 +43,15 @@ class FakeMCP:
     async def task(self, _):
         return TASK
 
-    async def comment(self, task_id, text):
+    async def comment(self, task_id, text, *, before_send):
+        before_send()
         self.comments.append((task_id, text))
         if self.fail_write:
             raise TimeoutError()
         return {"id": "comment"}
 
-    async def create(self, title, description, *, on_created):
+    async def create(self, title, description, *, on_created, before_send):
+        before_send()
         on_created("new")
         self.creations.append((title, description))
         return {"id": "new"}
@@ -62,19 +64,18 @@ def arrange(settings, store, candidates=True):
         stickers={"project": "npvpn", "parent": "Приём оплаты", "source": "Родион"},
         title="Выдавать доступ после оплаты",
         description="Проблема и ожидаемый результат",
-        candidates=[
-            Candidate(
-                task_id="existing",
-                title=TASK["title"],
-                reason="Та же проблема оплаты без доступа",
-                comment="Дополнение: после оплаты доступ не появился на телефоне.",
-            )
-        ]
-        if candidates
-        else [],
     )
     store.patch(
-        rid, evidence=json.dumps({"complete": True, "tasks": [TASK], "related": [], "catalog": CATALOG})
+        rid,
+        evidence=json.dumps(
+            {
+                "complete": True,
+                "matches": [{"id": "existing"}] if candidates else [],
+                "tasks": [TASK],
+                "related": [],
+                "catalog": CATALOG,
+            }
+        ),
     )
     store.save_proposal(rid, proposal.model_dump(), "rules-hash")
     api = FakeMCP()
@@ -118,7 +119,7 @@ async def test_manual_task_added_after_preview_replans_instead_of_creating(setti
     api.tasks = [TASK, {**TASK, "id": "colleague-new"}]
     await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     assert not api.creations
-    assert store.get(rid)["status"] == "queued"
+    assert store.get(rid)["status"] == "awaiting_context"
 
 
 async def test_ambiguous_write_is_never_retried(settings, store):
@@ -127,6 +128,7 @@ async def test_ambiguous_write_is_never_retried(settings, store):
     await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
     await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
     assert len(api.comments) == 1
+    assert store.get(rid)["result"].endswith("#existing")
     assert store.get(rid)["status"] == "uncertain"
 
 
@@ -139,7 +141,7 @@ async def test_incomplete_recheck_does_not_write(settings, store):
     api.inbox = unavailable
     await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
     assert not api.comments
-    assert store.get(rid)["status"] == "failed"
+    assert store.get(rid)["status"] == "awaiting_context"
 
 
 async def test_can_choose_new_task_from_original_draft_with_existing_match(settings, store):
@@ -162,7 +164,7 @@ def test_restart_preserves_confirmation_and_marks_interrupted_write(settings, st
     other = store.add(42, 42, 22, "request")
     store.patch(other, status="writing")
     store.recover()
-    assert store.get(rid)["status"] == "proposed"
+    assert store.get(rid)["status"] == "awaiting_context"
     assert store.get(other)["status"] == "uncertain"
 
 
@@ -175,13 +177,13 @@ async def test_old_button_cannot_confirm_replanned_payload(settings, store):
     rid, api, service = arrange(settings, store)
     old_token = store.get(rid)["proposal_token"]
     updated = json.loads(store.get(rid)["proposal"])
-    updated["candidates"][0]["comment"] = "A different comment the user has not confirmed"
+    store.patch(rid, transcript="Новое уточнение")
     store.save_proposal(rid, updated, "rules-hash")
     await service.confirm(rid, 10001, 0, old_token)
     assert not api.comments
     assert store.get(rid)["status"] == "proposed"
     await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
-    assert api.comments[0][1] == updated["candidates"][0]["comment"]
+    assert api.comments[0][1] == "Новое уточнение"
 
 
 async def test_mcp_cleanup_failure_does_not_undo_confirmed_success(settings, store):
@@ -257,7 +259,7 @@ async def test_restart_during_attachment_check_preserves_target_and_confirmation
     store.add_image(rid, 9, "image")
     token = store.get(rid)["proposal_token"]
     store.recover()
-    assert store.get(rid)["status"] == "proposed"
+    assert store.get(rid)["status"] == "awaiting_context"
     attachments = []
 
     async def attach(settings, files):
@@ -270,6 +272,10 @@ async def test_restart_during_attachment_check_preserves_target_and_confirmation
 
     service.attach = attach
     await service.confirm(rid, 10001, -1, token)
+    assert not attachments
+    assert store.get(rid)["target_task"] == "existing"
+    store.save_proposal(rid, {"destination": "comment"}, "")
+    await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     assert attachments == [("existing", store.originals(rid))]
     assert not api.creations
 
@@ -282,7 +288,7 @@ async def test_missing_sticker_blocks_creation(settings, store):
     store.save_proposal(rid, payload, "rules")
     await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     assert not api.creations
-    assert store.get(rid)["status"] == "queued"
+    assert store.get(rid)["status"] == "awaiting_context"
 
 
 async def test_failed_sticker_readback_does_not_recreate(settings, store):
@@ -321,7 +327,7 @@ async def test_no_key_blocks_before_any_write(settings, store):
     result = await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     assert "YOUGILE_REST_TOKEN" in result
     assert not api.creations and not api.comments
-    assert store.get(rid)["status"] == "proposed"
+    assert store.get(rid)["status"] == "awaiting_context"
 
 
 async def test_legacy_photo_confirmation_never_edits_description(settings, store):
@@ -348,14 +354,15 @@ async def test_moved_task_does_not_receive_original(settings, store):
     service.attach = AsyncMock()
     await service.confirm(rid, 10001, -1, store.get(rid)["proposal_token"])
     service.attach.assert_not_awaited()
-    assert store.get(rid)["status"] == "failed"
+    assert store.get(rid)["status"] == "awaiting_context"
 
 
 async def test_create_readback_timeout_keeps_technical_link(settings, store):
     """Если после создания чтение упало, пользователь всё равно получает ссылку."""
     rid, api, service = arrange(settings, store, False)
 
-    async def timeout(title, description, *, on_created):
+    async def timeout(title, description, *, on_created, before_send):
+        before_send()
         on_created("technical-id")
         raise TimeoutError()
 
@@ -378,7 +385,7 @@ async def test_candidate_changed_before_confirmation(settings, store, column, co
     api.task = AsyncMock(return_value={**TASK, "column_id": column, "raw": {"complete": complete}})
     await service.confirm(rid, 10001, 0, store.get(rid)["proposal_token"])
     assert not api.comments
-    assert store.get(rid)["status"] == "queued"
+    assert store.get(rid)["status"] == "awaiting_context"
 
 
 async def test_fallback_after_description_failure(settings, store, caplog):
@@ -448,6 +455,13 @@ async def test_originals_in_initial_create(settings, store, saved):
     from yougile_bot.card import insert_images, manifestation
 
     rid, api, service = arrange(settings, store, False)
+    draft = json.loads(store.get(rid)["proposal"])
+    draft["description"] = (
+        "<p><strong>Проблема</strong></p><p>Нет доступа после оплаты.</p>"
+        "<p><strong>Проявление проблемы</strong></p><p>Пересказ снимка</p>"
+        "<p><strong>Цель</strong></p><p>Получить доступ.</p>"
+    )
+    store.patch(rid, proposal=json.dumps(draft))
     urls = ["https://yougile.com/user-data/1", "https://yougile.com/user-data/2"]
     for i in range(2):
         store.add_image(rid, i, "preview")
@@ -471,6 +485,9 @@ async def test_originals_in_initial_create(settings, store, saved):
     result = await service.confirm(rid, 10001, -1, token)
     await service.confirm(rid, 10001, -1, token)
     assert len(api.creations) == 1
+    sent = api.creations[0][1]
+    assert "Пересказ снимка" not in sent
+    assert sent.index("Нет доступа после оплаты.") < sent.index(urls[0]) < sent.index("Получить доступ.")
     if saved == "ok":
         assert "в описание" in result
         api.image_comment.assert_not_awaited()

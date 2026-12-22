@@ -6,11 +6,12 @@ from pathlib import Path
 from openai import APITimeoutError, AsyncOpenAI
 
 from .errors import OperationError
+from .usage import measure
 
 log = logging.getLogger(__name__)
 
 
-async def transcribe(bot, file, settings, request_id=None):
+async def transcribe(bot, file, settings, request_id=None, *, store=None):
     if not settings.audio_transcription_enabled:
         raise OperationError("audio_disabled")
     if not settings.openai_api_key.get_secret_value():
@@ -40,13 +41,17 @@ async def transcribe(bot, file, settings, request_id=None):
                 async with AsyncOpenAI(
                     api_key=settings.openai_api_key.get_secret_value(),
                     project=settings.openai_project_id or None,
-                    max_retries=1,
+                    max_retries=0,
                 ) as api:
-                    with path.open("rb") as source:
+                    with (
+                        path.open("rb") as source,
+                        measure(store, request_id, "audio", settings.transcription_model) as call,
+                    ):
                         result = await api.audio.transcriptions.create(
                             model=settings.transcription_model,
                             file=source,
                         )
+                        call.usage = getattr(result, "usage", None)
         except (TimeoutError, APITimeoutError) as exc:
             raise OperationError("transcription_timeout") from exc
         if not result.text.strip():

@@ -307,3 +307,15 @@ async def test_link_identity(api, key):
             await api.task(link)
     else:
         assert (await api.task(link))["id"] == task["id"]
+
+
+async def test_preflight_does_not_enter_writing_on_invalid_arguments(api):
+    from unittest.mock import Mock
+
+    from jsonschema.exceptions import ValidationError
+
+    marker = Mock()
+    with pytest.raises(ValidationError):
+        await api.create(42, "Description", before_send=marker)
+    marker.assert_not_called()
+    api.session.call_tool.assert_not_awaited()

@@ -12,5 +12,8 @@ Read the request as a human story: who has a problem, how it appears and what re
 4. Otherwise prepare a short title and these separate sections, in this order:
    **Проблема**, **Проявление проблемы**, **Цель**, **Предложение решения**, **DofD**.
    Describe observable behavior, not code or implementation names. DofD is a short verifiable checklist.
+   Read legible text in screenshots to understand the problem and acceptance checks.
+   With screenshots, leave Проявление проблемы empty for the originals. Do not transcribe the screen.
+   Without screenshots, use one concrete example or a supplied link.
 5. Never invent facts, deadlines, assignments or related tasks. Do not change original descriptions.
 6. The Telegram application handles confirmation and writing. You only prepare a proposal.

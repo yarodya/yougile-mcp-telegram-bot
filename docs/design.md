@@ -1,11 +1,18 @@
 # MVP design and implementation plan
 
-Approved scope: text / Telegram voice / audio → OpenAI transcription → OpenAI Responses API with the
-original mounted task-writing skill → official server MCP YouGile → proposal → explicit Telegram
-confirmation → create in Inbox OR one comment on a selected task → link.
-New cards require approved Project, Parent and Источник states from the board catalog.
-The writer verifies them via MCP. Only confirmed images use REST to upload originals before creating
-the description. The planner receives previews and has no REST key.
+The SQLite journal admits one active request per Telegram user. When fresh material arrives,
+the journal remembers the first unconfirmed message and the previous text length.
+Until the owner chooses to combine or restart, neither version can be submitted.
+Restart cancels the old request and transfers only fresh material to its replacement
+in one transaction. Original files keep their paths. One album stays together.
+An explicit request for more context preselects append for the next message or album.
+Only the owner's current button can queue work. For team users, local ranking and a bounded
+Mini query precede drafting. A match requires an explicit choice of destination. Public users
+skip internal search. A comment uses the original transcript and attachments. Only a new card
+uses Astra. Telegram returns the resulting link, with no generated preview.
+Required sticker values come from the board catalog. Missing values are selected by the owner.
+The service verifies writes via MCP and uploads originals via REST.
+
 No web admin, Backlog scan, automatic writes, VPS access during implementation,
 commits/push without a separate request. Admin ID is configured, initial value set in the operator .env.
 
@@ -34,6 +41,13 @@ cards are created as tests. `doctor` is read-only and detects contract mismatch 
 
 Drafting and optional audio use the same server API project. No local login, CLI, shell or
 model tool access is required. The planner reads the Inbox and explicitly linked tasks,
-uses the search model to select up to five matches by number, and gives the drafting model
-only the selected cards, rules, classification options and original request. Both stages receive
-image previews and use store=false. Candidate IDs are checked against the shortlist before confirmation.
+ranks candidates locally and sends up to eight excerpts to the search model. It checks
+the returned indices before displaying up to five links. Only the original request, rules,
+images and catalog states reach the drafting model. Both stages use image previews and
+store=false. The cache boundary precedes variable input.
+
+## Reporting
+
+Each API attempt has a local usage record, including failures. An independent coroutine
+sends the previous Moscow day's aggregate at 00:05. The recipient list is separate from
+search permissions. A delivery receipt is keyed by date and recipient.

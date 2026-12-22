@@ -41,6 +41,7 @@ def incoming(mid=1, *, photo=False):
         content_type="photo" if photo else "text",
         forward_origin=None,
         answer=AsyncMock(),
+        edit_reply_markup=AsyncMock(),
     )
 
 
@@ -440,3 +441,55 @@ async def test_restart_from_photo_alone_does_not_inherit_old_description(handler
     assert len(store.images(row["id"])) == 1
     assert click(photo).data.endswith(":more")
     assert not store.pending()
+
+
+@pytest.mark.parametrize("index", [0, 1, -1])
+async def test_accepted_click_removes_keyboard_before_answer(handlers, store, index):
+    callbacks, _ = handlers
+    msg = incoming()
+    await callbacks["intake"](msg)
+    cb = click(msg, index)
+    events = []
+
+    async def remove(*, reply_markup):
+        assert reply_markup is None
+        events.append("remove")
+
+    async def answer(*args):
+        events.append("answer")
+
+    msg.edit_reply_markup.side_effect = remove
+    cb.answer.side_effect = answer
+    await callbacks["action"](cb)
+    assert events == ["remove", "answer"]
+    await callbacks["action"](cb)
+    assert events == ["remove", "answer", "answer"]
+    assert len(store.pending()) == int(index == 0)
+    if index == 1:
+        keyboard = msg.answer.await_args.kwargs["reply_markup"]
+        assert all(not b.callback_data.endswith(":more") for line in keyboard.inline_keyboard for b in line)
+
+
+async def test_keyboard_failure_does_not_repeat_action(handlers, store):
+    callbacks, _ = handlers
+    msg = incoming()
+    await callbacks["intake"](msg)
+    cb = click(msg)
+    msg.edit_reply_markup.side_effect = TimeoutError()
+    await callbacks["action"](cb)
+    await callbacks["action"](cb)
+    msg.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+    assert len(store.pending()) == 1
+
+
+@pytest.mark.parametrize("index", [0, 1])
+async def test_context_choice_replaces_keyboard_even_if_ack_expires(handlers, index):
+    callbacks, _ = handlers
+    await callbacks["intake"](incoming())
+    msg = incoming(2)
+    await callbacks["intake"](msg)
+    cb = click(msg, index)
+    cb.answer.side_effect = TimeoutError()
+    await callbacks["action"](cb)
+    msg.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+    assert click(msg).data.endswith(":create")

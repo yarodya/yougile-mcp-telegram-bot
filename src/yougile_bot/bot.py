@@ -107,12 +107,15 @@ def controls(row, service):
             if service.can_attach(row["user_id"], row["target_task"]):
                 text += "\nМожно добавить снимки комментарием к " + service.task_url(row["target_task"])
                 button("📎 Добавить к этой задаче", "attach")
-        button(
-            "➕ Нет, дополнить"
-            if row["status"] == "awaiting_context" and row["transcript"]
-            else "➕ Дополнить обращение",
-            "more",
-        )
+        if row.get("expect_more"):
+            text = "Пришлите детали, снимки или голосовое сообщение."
+        else:
+            button(
+                "➕ Нет, дополнить"
+                if row["status"] == "awaiting_context" and row["transcript"]
+                else "➕ Дополнить обращение",
+                "more",
+            )
     else:
         return (
             "Уже обрабатываю обращение. Дождитесь результата и отправьте новые материалы ещё раз. /status",
@@ -421,19 +424,25 @@ async def run(settings):
         ):
             await callback.answer("Кнопка устарела или очередь заполнена. Проверьте /status.")
             return
-        if op in ("combine", "restart", "more"):
-            await callback.answer(
-                {"combine": "Добавлено", "restart": "Начато новое обращение", "more": "Пришлите детали"}[op]
-            )
-            return await prompt(msg, store.active(uid), service)
-        store.patch(rid, controls_id=None)
-        if op != "cancel":
-            wake.set()
-        await callback.answer("Отменено" if op == "cancel" else "Обрабатываю")
+        # decide() invalidated the token. Remove only the accepted keyboard,
+        # never the one a stale callback may now share with a newer prompt.
+        next_prompt = {"combine": "Добавлено", "restart": "Начато новое обращение", "more": "Пришлите детали"}
+        if op not in next_prompt:
+            store.patch(rid, controls_id=None)
         try:
-            await msg.edit_reply_markup(reply_markup=None)
+            async with asyncio.timeout(3):
+                await msg.edit_reply_markup(reply_markup=None)
         except Exception as exc:
-            log.info("Cannot remove old buttons id=%s type=%s", rid, type(exc).__name__)
+            log.warning("Cannot remove old buttons id=%s type=%s", rid, type(exc).__name__)
+
+        if op not in next_prompt and op != "cancel":
+            wake.set()
+        try:
+            await callback.answer(next_prompt.get(op, "Отменено" if op == "cancel" else "Обрабатываю"))
+        except Exception as exc:
+            log.warning("Cannot acknowledge button id=%s type=%s", rid, type(exc).__name__)
+        if op in next_prompt:
+            await prompt(msg, store.active(uid), service)
 
     @router.callback_query()
     async def obsolete(callback):

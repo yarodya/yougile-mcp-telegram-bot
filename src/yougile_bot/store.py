@@ -79,6 +79,8 @@ class Store:
                     db.execute(f"ALTER TABLE requests ADD COLUMN {name} {kind}")
             if "original_id" not in {r[1] for r in db.execute("PRAGMA table_info(images)")}:
                 db.execute("ALTER TABLE images ADD COLUMN original_id TEXT")
+            if "task_info" not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN task_info TEXT")
             if "controls_id" not in columns:
                 db.execute("ALTER TABLE requests ADD COLUMN controls_id INTEGER")
             if "card_created" not in columns:
@@ -376,6 +378,15 @@ class Store:
             if pending:
                 self._abort_image(db, pending)
 
+    def previous_result(self, user_id, chat_id, task_id):
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT * FROM requests WHERE user_id=? AND chat_id=? AND target_task=?
+                AND result IS NOT NULL ORDER BY updated DESC LIMIT 1""",
+                (user_id, chat_id, task_id),
+            ).fetchone()
+            return dict(row) if row else None
+
     def last_destination(self, user_id, chat_id):
         with self.connect() as db:
             row = db.execute(
@@ -467,6 +478,7 @@ class Store:
 
     def patch(self, rid, **fields):
         allowed = {
+            "task_info",
             "controls_id",
             "card_created",
             "target_task",

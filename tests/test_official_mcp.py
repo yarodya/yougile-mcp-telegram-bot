@@ -81,11 +81,12 @@ def test_filters_cannot_hide_duplicates(api, filter_name, value):
 
 async def test_full_card_uses_real_envelope_and_canonical_identity(api):
     api.session.call_tool.return_value = response(
-        {"taskFullInfo": TASK, "nextCursor": None, "totalMessages": 0}
+        {"taskFullInfo": {**TASK, "columnTitle": "Code review"}, "nextCursor": None, "totalMessages": 0}
     )
     task = await api.task("DEMO-17")
     assert task["id"] == "technical-id"
     assert task["task_key"] == "DEMO-17"
+    assert task["column_title"] == "Code review"
     assert api.session.call_tool.call_args.args == ("get_task_data", {"id": "DEMO-17", "cursor": None})
 
 

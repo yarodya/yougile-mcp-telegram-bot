@@ -312,7 +312,8 @@ async def test_status_preserves_links_while_collecting(handlers, store):
     await callbacks["intake"](incoming(2))
     msg = incoming(3)
     await callbacks["status"](msg)
-    assert "#EX-1" in msg.answer.await_args_list[0].args[0]
+    assert ">EX-1</a> · Title" in msg.answer.await_args_list[0].args[0]
+    assert msg.answer.await_args_list[0].kwargs["parse_mode"] == "HTML"
     assert click(msg).data.endswith(":create")
 
 
@@ -587,3 +588,33 @@ async def test_cost_two_moscow_days_before_daily_delivery(
     assert "Вчера" in yesterday and "2026-12-31" in yesterday and "Расход по тарифам: $1" in yesterday
     assert "2027-01-01" in today and "Расход по тарифам: $2" in today
     assert "Задач создано: 0" in today and "$9" not in text
+
+
+async def test_status_and_late_photo_respect_task_access(handlers, store, settings):
+    callbacks, _ = handlers
+    settings.allowed_telegram_ids = "42"
+    service = bot_module.Service(settings, store)
+    task = dict(id="A", task_key="EX-77", title="Сбой <VPN>", column_title="Code review")
+    old = store.add(42, 42, 1)
+    store.patch(
+        old,
+        status="done",
+        choice=0,
+        target_task="A",
+        **service.task_fields(task, "Добавил комментарий к задаче"),
+    )
+    rid = store.add(42, 42, 2)
+    store.patch(rid, status="awaiting_context", target_task="A", proposal_token="token")
+    msg = incoming(3)
+    await callbacks["status"](msg)
+    assert msg.answer.await_count == 2
+    for call in msg.answer.await_args_list:
+        assert ">EX-77</a> · Сбой &lt;VPN&gt; · Code review" in call.args[0]
+        assert call.kwargs["parse_mode"] == "HTML"
+    settings.allowed_telegram_ids = ""
+    msg = incoming(4)
+    await callbacks["status"](msg)
+    assert msg.answer.await_count == 2
+    for call in msg.answer.await_args_list:
+        assert "EX-77" not in call.args[0]
+        assert "Сбой" not in call.args[0]

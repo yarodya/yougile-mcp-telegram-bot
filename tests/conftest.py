@@ -46,6 +46,7 @@ def planning(settings, monkeypatch):
     task = {
         "id": "one",
         "title": "First",
+        "column_title": "Inbox",
         "description": "Text",
         "raw": {"secret": "private", "subtasks": ["two"]},
     }

@@ -48,7 +48,7 @@ def test_welcome_matches_audio_mode_and_explains_confirmation(settings):
     assert "сейчас не распознаю" in text
     assert "/" not in text and "До подтверждения" in text
     assert "расходы OpenAI" not in text
-    assert "создать задачу" in text and "ссылку" in text
+    assert "создать задачу" in text and "номер со ссылкой, название и колонку" in text
     assert "похожие задачи" not in text
     settings.audio_transcription_enabled = True
     assert "я распознаю речь" in welcome(settings, internal=True)

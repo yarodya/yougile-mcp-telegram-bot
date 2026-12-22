@@ -6,6 +6,7 @@ import logging
 import time
 import traceback
 from datetime import datetime, timedelta
+from html import escape
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -55,7 +56,7 @@ def welcome(settings, *, internal, reports=False):
     ]
     if internal:
         paragraphs[-1] += " Если найду похожие задачи, предложу дополнить одну из них или создать отдельную."
-    paragraphs[-1] += " После создания пришлю ссылку."
+    paragraphs[-1] += " После создания пришлю номер со ссылкой, название и колонку."
     paragraphs.append("Сообщения и снимки сохраняются для обработки.")
     if reports:
         paragraphs.append(
@@ -85,7 +86,7 @@ def controls(row, service):
         button("🆕 Начать новое", "restart")
         button("❌ Отменить всё", "cancel")
         if row.get("error"):
-            text = row["error"] + "\n" + text
+            text = escape(row["error"]) + "\n" + text
         return text, InlineKeyboardMarkup(inline_keyboard=buttons)
     if row["status"] == "legacy":
         text = "Осталось незавершённое обращение. Продолжить последнее или отменить? Новые материалы пришлите после выбора."
@@ -101,9 +102,13 @@ def controls(row, service):
                 button("🏷 " + value, f"pick-{i}")
         elif row["status"] == "matches" and row["user_id"] in service.s.allowed_ids:
             text = "Нашёл похожие задачи. Куда добавить материалы?"
-            for i, task in enumerate(json.loads(row["evidence"])["matches"]):
-                text += f"\n{i + 1}. " + service.task_url(task["id"], task.get("task_key"))
-                button(f"📝 Добавить комментарием к №{i + 1}", str(i))
+            evidence = json.loads(row["evidence"])
+            index = {t["id"]: t for t in evidence.get("tasks", []) + evidence.get("related", [])}
+            for i, match in enumerate(evidence["matches"]):
+                task = index.get(match["id"], match)
+                text += f"\n\n{i + 1}. " + service.task_line(task)
+                key = task.get("task_key") or f"№{i + 1}"
+                button(f"📝 Добавить комментарий к {key}", str(i))
             button("🆕 Создать отдельную задачу", "new")
         elif row["status"] == "matches":
             text = "Права изменились. Вернитесь к сбору материалов."
@@ -112,7 +117,9 @@ def controls(row, service):
         else:
             text = "Пришлите описание проблемы или ещё снимки."
             if service.can_attach(row["user_id"], row["target_task"]):
-                text += "\nМожно добавить снимки комментарием к " + service.task_url(row["target_task"])
+                previous = service.store.previous_result(row["user_id"], row["chat_id"], row["target_task"])
+                task = service.result_task(previous) if previous else {"id": row["target_task"]}
+                text += "\nМожно добавить снимки комментарием к задаче\n" + service.task_line(task)
                 button("📎 Добавить к этой задаче", "attach")
         if row.get("expect_more"):
             text = "Пришлите детали, снимки или голосовое сообщение."
@@ -129,7 +136,7 @@ def controls(row, service):
             None,
         )
     if row.get("error"):
-        text = row["error"] + "\n" + text
+        text = escape(row["error"]) + "\n" + text
     button("❌ Отменить", "cancel")
     return text, InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -144,12 +151,15 @@ async def prompt(message, row, service):
                     chat_id=row["chat_id"],
                     message_id=row["controls_id"],
                     reply_markup=buttons,
+                    parse_mode="HTML",
                     disable_web_page_preview=True,
                 )
                 return
             except Exception as exc:
                 log.info("Refresh controls failed id=%s type=%s", row["id"], type(exc).__name__)
-        sent = await message.answer(text, reply_markup=buttons, disable_web_page_preview=True)
+        sent = await message.answer(
+            text, reply_markup=buttons, parse_mode="HTML", disable_web_page_preview=True
+        )
         if buttons and isinstance(sent.message_id, int):
             service.store.patch(row["id"], controls_id=sent.message_id)
     except Exception as exc:
@@ -181,12 +191,14 @@ async def process(row, store, planner, service, bot):
         if result and not saved["error"]:
             store.patch(rid, error=result)
         question, buttons = controls(saved, service)
-        result = (result + "\n" if result and result != saved["error"] else "") + question
-    elif saved["status"] == "done":
-        result = saved["result"]
+        result = (escape(result) + "\n" if result and result != saved["error"] else "") + question
+    elif saved["status"] in ("done", "uncertain", "writing"):
+        result = service.user_status(saved)
+    else:
+        result = escape(result or "Проверьте состояние обращения через /status.")
     try:
         sent = await bot.send_message(
-            row["chat_id"], result, reply_markup=buttons, disable_web_page_preview=True
+            row["chat_id"], result, reply_markup=buttons, parse_mode="HTML", disable_web_page_preview=True
         )
         if buttons and isinstance(sent.message_id, int):
             service.store.patch(rid, controls_id=sent.message_id)
@@ -256,6 +268,7 @@ async def run(settings):
         if rows or not row:
             await message.answer(
                 "\n\n".join(service.user_status(dict(r)) for r in rows) or "Обращений пока нет.",
+                parse_mode="HTML",
                 disable_web_page_preview=True,
             )
         if row:

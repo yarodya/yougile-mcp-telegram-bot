@@ -1,7 +1,8 @@
 import json
 import logging
 import time
-from urllib.parse import quote
+from html import escape
+from urllib.parse import quote, unquote
 
 from .card import DescriptionFailure, comment_batches, insert_images, manifestation, upload_originals
 from .errors import error_leaves
@@ -32,6 +33,40 @@ class Service:
     def task_url(self, task_id, task_key=None):
         return self.s.yougile_team_url + "#" + quote(task_key or task_id, safe="")
 
+    def task_line(self, task):
+        def short(value, limit):
+            text = " ".join((value or "").split())
+            return escape(text if len(text) <= limit else text[: limit - 1] + "…")
+
+        key = task.get("task_key")
+        url = self.task_url(task["id"], key)
+        link = f'<a href="{escape(url)}">{short(key, 64) or "Открыть задачу"}</a>'
+        title = short(task.get("title"), 320)
+        column = short(task.get("column_title") or (task.get("raw") or {}).get("columnTitle"), 96)
+        return " · ".join(filter(None, [link, title, column]))
+
+    def task_fields(self, task, action):
+        info = {k: task.get(k) for k in ("task_key", "title", "column_title")}
+        info["action"] = action
+        return dict(
+            result=self.task_url(task["id"], info["task_key"]), task_info=json.dumps(info, ensure_ascii=False)
+        )
+
+    def result_task(self, row):
+        task_id = row["target_task"]
+        if row.get("task_info"):
+            return {"id": task_id, **json.loads(row["task_info"])}
+        # Pre-upgrade rows only have the URL and possibly a proposal or search snapshot.
+        key = unquote(row["result"].partition("#")[2])
+        task = {"id": task_id, "task_key": key if key != task_id else None}
+        evidence = json.loads(row.get("evidence") or "{}")
+        for item in evidence.get("tasks", []) + evidence.get("related", []):
+            if item["id"] == task_id:
+                return {**item, "task_key": item.get("task_key") or task["task_key"]}
+        if row.get("choice") == -1:
+            task["title"] = json.loads(row.get("proposal") or "{}").get("title")
+        return task
+
     def can_attach(self, user_id, task_id):
         return bool(task_id) and (
             user_id in self.s.allowed_ids or self.store.owns_created_task(user_id, task_id)
@@ -40,7 +75,13 @@ class Service:
     def user_status(self, row):
         if row.get("result") and not self.can_attach(row["user_id"], row.get("target_task")):
             return f"Статус обращения {row['id']}: {row['status']}"
-        return self.status(row)
+        if not row.get("result") or not row.get("target_task"):
+            return escape(self.status(row))
+        task = self.result_task(row)
+        prefix = row.get("error") or (
+            task.get("action") if row["status"] == "done" else "Проверьте запись в YouGile"
+        )
+        return (escape(prefix) + "\n" if prefix else "") + self.task_line(task)
 
     async def upload(self, rid, paths):
         try:
@@ -98,7 +139,9 @@ class Service:
                     if actual["id"] != row["target_task"]:
                         raise ValueError("Unexpected attachment target")
                     url = self.task_url(actual["id"], actual.get("task_key"))
-                    self.store.patch(rid, status="writing", result=url)
+                    self.store.patch(
+                        rid, status="writing", **self.task_fields(actual, "Добавил снимки к задаче")
+                    )
                     stage = "отправка изображений комментарием"
                     destination = await self.deliver_images(api, rid, actual, paths)
                     self.store.patch(rid, status="done", result=url, error=None)
@@ -164,12 +207,13 @@ class Service:
                             rid,
                             status="writing",
                             target_task=candidate_id,
-                            result=self.task_url(candidate_id, actual.get("task_key")),
+                            **self.task_fields(actual, "Добавил комментарий к задаче"),
                         )
 
                     await api.comment(candidate_id, row["transcript"], before_send=mark_comment)
                     task_id = candidate_id
-                    task_key = actual.get("task_key")
+                    task = actual
+                    action = "Добавил комментарий к задаче"
                     text = "Добавлен комментарий"
                 else:
 
@@ -189,12 +233,15 @@ class Service:
                         before_send=lambda: self.store.patch(rid, status="writing"),
                     )
                     task_id = created["id"]
-                    task_key = created.get("task_key")
+                    task = {**created, "title": created.get("title") or proposal.title}
+                    action = "Создал задачу"
                     if self.store.get(rid)["card_created"] is None:
                         remember(task_id)
                     text = "Создана задача"
-                url = self.task_url(task_id, task_key)
-                self.store.patch(rid, target_task=task_id, result=url)
+                fields = self.task_fields(task, action)
+                url = fields["result"]
+                self.store.patch(rid, target_task=task_id, **fields)
+                image_note = ""
                 if choice == -1:
                     stage = "стикеры Project, Parent и «Источник»" + (" и изображения" if paths else "")
                     try:
@@ -230,16 +277,18 @@ class Service:
                         and len(urls) == len(paths)
                         and manifestation(actual["description"])[1] == manifestation(description)[1]
                     ):
-                        text += ". Изображения добавлены в описание"
+                        image_note = ". Изображения добавлены в описание"
                         paths = []
                 if paths:
                     stage = "отправка изображений комментарием"
                     destination = await self.deliver_images(
                         api, rid, actual, paths, urls if choice == -1 else None
                     )
-                    text += f". Изображения добавлены {destination}"
-                self.store.patch(rid, status="done", result=url, error=None)
-                return f"{text}: {url}"
+                    image_note = f". Изображения добавлены {destination}"
+                self.store.patch(
+                    rid, status="done", error=None, **self.task_fields(task, action + image_note)
+                )
+                return f"{text}{image_note}: {url}"
         except Exception as exc:
             saved = self.store.get(rid)
             if saved["status"] == "done" and saved["result"]:

@@ -1,6 +1,11 @@
 # MVP design and implementation plan
 
-The SQLite journal admits one active request per Telegram user. Messages append to it.
+The SQLite journal admits one active request per Telegram user. When fresh material arrives,
+the journal remembers the first unconfirmed message and the previous text length.
+Until the owner chooses to combine or restart, neither version can be submitted.
+Restart cancels the old request and transfers only fresh material to its replacement
+in one transaction. Original files keep their paths. One album stays together.
+An explicit request for more context preselects append for the next message or album.
 Only the owner's current button can queue work. For team users, local ranking and a bounded
 Mini query precede drafting. A match requires an explicit choice of destination. Public users
 skip internal search. A comment uses the original transcript and attachments. Only a new card

@@ -76,3 +76,14 @@ async def test_inline_originals_split_without_recompression(tmp_path):
     assert [base64.b64decode(batch[-1].split(",")[1]) for batch in batches] == [
         p.read_bytes() for p in paths[1:]
     ]
+
+
+def test_new_card_replaces_repeated_screen_text_only_in_evidence():
+    problem = "<p><strong>Проблема</strong></p><p>Не удаётся выбрать тариф.</p>"
+    goal = "<p><strong>Цель</strong></p><p>Выбрать тариф.</p>"
+    screen = "<p><strong>Проявление проблемы</strong></p><p><b>Тариф</b> — тест</p><ul><li>Цена</li></ul>"
+    result = insert_images(problem + screen + goal, [URL], generated=True)
+    assert (
+        result == problem + '<p><strong>Проявление проблемы</strong></p><p><img src="' + URL + '"></p>' + goal
+    )
+    assert insert_images(problem + screen + goal, [], generated=True) == problem + goal

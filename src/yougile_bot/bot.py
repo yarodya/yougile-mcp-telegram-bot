@@ -5,7 +5,6 @@ import json
 import logging
 import time
 import traceback
-import uuid
 from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -52,7 +51,7 @@ def welcome(settings, *, internal):
         "Соберите одну проблему в одном обращении. Присылайте текст, пересылки и снимки по частям. "
         "Когда всё готово, нажмите «Да, создать задачу». До подтверждения ничего не записываю в YouGile."
         + search
-        + " Верну ссылку на задачу. Для смены темы отмените открытое обращение. "
+        + " Верну ссылку на задачу. Для смены темы отправьте новое сообщение и выберите «Начать новое». "
         + audio
         + " /status — продолжить или найти ссылку. Сообщения и снимки сохраняются для обработки."
     )
@@ -70,6 +69,17 @@ def controls(row, service):
             ]
         )
 
+    if row.get("split_mid") is not None and row["status"] == "awaiting_context":
+        text = (
+            "Есть открытое обращение. Куда добавить новые материалы?\n"
+            "«Начать новое» отменит прежнее обращение и оставит только новые материалы."
+        )
+        button("➕ Дополнить текущее", "combine")
+        button("🆕 Начать новое", "restart")
+        button("❌ Отменить всё", "cancel")
+        if row.get("error"):
+            text = row["error"] + "\n" + text
+        return text, InlineKeyboardMarkup(inline_keyboard=buttons)
     if row["status"] == "legacy":
         text = "Осталось незавершённое обращение. Продолжить последнее или отменить? Новые материалы пришлите после выбора."
         button("➕ Продолжить последнее", "more")
@@ -305,6 +315,7 @@ async def run(settings):
                 transcript=transcript,
                 status="awaiting_context",
                 target_task=target,
+                album=getattr(message, "media_group_id", None),
             )
         except Exception as exc:
             # Keep stage/type/frames, but not exception text: Telegram URLs can contain credentials.
@@ -379,16 +390,7 @@ async def run(settings):
             store.patch(rid, status=waiting["status"] if waiting else "failed", error=error)
             await message.answer(error)
             return
-        store.patch(
-            rid,
-            status="awaiting_context",
-            transcript=text,
-            target_task=None,
-            proposal=None,
-            evidence=None,
-            proposal_token=uuid.uuid4().hex[:10],
-            error=None,
-        )
+        store.finish_voice(rid, message.message_id, text, getattr(message, "media_group_id", None))
         await prompt(message, store.get(rid), service)
 
     @router.callback_query(F.data.startswith("intake:"))
@@ -419,16 +421,19 @@ async def run(settings):
         ):
             await callback.answer("Кнопка устарела или очередь заполнена. Проверьте /status.")
             return
+        if op in ("combine", "restart", "more"):
+            await callback.answer(
+                {"combine": "Добавлено", "restart": "Начато новое обращение", "more": "Пришлите детали"}[op]
+            )
+            return await prompt(msg, store.active(uid), service)
         store.patch(rid, controls_id=None)
-        if op not in ("cancel", "more"):
+        if op != "cancel":
             wake.set()
-        await callback.answer({"cancel": "Отменено", "more": "Пришлите детали"}.get(op, "Обрабатываю"))
+        await callback.answer("Отменено" if op == "cancel" else "Обрабатываю")
         try:
             await msg.edit_reply_markup(reply_markup=None)
         except Exception as exc:
             log.info("Cannot remove old buttons id=%s type=%s", rid, type(exc).__name__)
-        if op == "more":
-            await prompt(msg, store.get(rid), service)
 
     @router.callback_query()
     async def obsolete(callback):

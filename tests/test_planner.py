@@ -134,3 +134,18 @@ def test_bounded_search(word):
     assert len(found) == 8 and found[0]["id"] == "60"
     assert all(word in x["description"] and len(x["description"]) <= 1200 for x in found)
     assert not candidates("Платежи", tasks)
+
+
+async def test_screenshot_text_in_existing_draft_call(settings, store, planning):
+    rid = store.add(42, 42, 1, "Проверить форму")
+    store.add_image(rid, 1, "data:image/jpeg;base64,YWJj")
+    await Planner(settings, store, planning.connect).prepare(store.get(rid))
+    (request,) = planning.requests
+    rules, user = request["input"]
+    assert "Read legible text" in rules["content"][0]["text"]
+    assert "leave Проявление проблемы empty" in rules["content"][0]["text"]
+    assert user["content"][1] == {
+        "type": "input_image",
+        "detail": "high",
+        "image_url": "data:image/jpeg;base64,YWJj",
+    }

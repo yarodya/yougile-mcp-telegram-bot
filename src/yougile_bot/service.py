@@ -153,8 +153,10 @@ class Service:
                     selected = {catalog[name]["id"]: v for name, v in proposal.stickers.values().items()}
                 urls = await self.upload(rid, paths) if paths and choice == -1 else []
                 description = proposal.description if choice == -1 else ""
-                if urls and len(urls) == len(paths):
-                    description = insert_images(description, urls)
+                if paths and choice == -1:
+                    description = insert_images(
+                        description, urls if len(urls) == len(paths) else [], generated=True
+                    )
                 if choice >= 0:
 
                     def mark_comment():

@@ -326,3 +326,117 @@ async def test_refresh_keyboard_on_same_message(handlers):
     await callbacks["intake"](second)
     second.answer.assert_not_awaited()
     assert bot.edit_message_text.await_args.kwargs["message_id"] == 51
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_late_clarification_requires_owner_choice(handlers, store, restart):
+    from PIL import Image
+
+    from yougile_bot.store import Store
+
+    callbacks, bot = handlers
+
+    async def download(_file, *, destination):
+        Image.new("RGB", (16, 16), "red").save(destination, "PNG")
+
+    bot.download.side_effect = download
+    first = incoming(1, photo=True)
+    first.caption = "Модули и опросник"
+    await callbacks["image_intake"](first)
+    original = store.active(42)
+    stale = click(first)
+    msg = incoming(2)
+    msg.text = "Платёжки партнёра"
+    await callbacks["intake"](msg)
+    assert click(msg).data.endswith(":combine")
+    assert click(msg, 1).data.endswith(":restart")
+    await callbacks["action"](stale)
+    assert not store.pending()
+    extra = incoming(3, photo=True)
+    extra.caption = "Кассы"
+    await callbacks["image_intake"](extra)
+    await callbacks["action"](click(msg, 1))
+    assert store.active(42)["id"] == original["id"]
+    Store(store.path).recover()
+    status = incoming(4)
+    await callbacks["status"](status)
+    decision = click(status, int(restart))
+    decision.from_user = SimpleNamespace(id=43)
+    await callbacks["action"](decision)
+    assert store.active(42)["id"] == original["id"]
+    decision.from_user = status.from_user
+    await callbacks["action"](decision)
+    await callbacks["action"](decision)
+    row = store.active(42)
+    assert (row["id"] != original["id"]) is restart
+    assert row["transcript"] == ("" if restart else first.caption + "\n") + msg.text + "\n" + extra.caption
+    assert [p.name for p in store.originals(row["id"])] == (
+        ["3.original"] if restart else ["1.original", "3.original"]
+    )
+    assert all(p.exists() for p in store.originals(row["id"]))
+    assert not store.pending()
+    if restart:
+        assert store.get(original["id"])["status"] == "cancelled"
+    assert click(status).data.endswith(":create")
+    await callbacks["action"](click(status))
+    assert [r["id"] for r in store.pending()] == [row["id"]]
+
+
+async def test_explicit_more_and_same_album_do_not_prompt_again(handlers, store):
+    from PIL import Image
+
+    callbacks, bot = handlers
+
+    async def download(_file, *, destination):
+        Image.new("RGB", (16, 16), "red").save(destination, "PNG")
+
+    bot.download.side_effect = download
+    for mid in (1, 2):
+        msg = incoming(mid, photo=True)
+        msg.media_group_id = "album"
+        msg.caption = "Описание" if mid == 1 else None
+        await callbacks["image_intake"](msg)
+        assert click(msg).data.endswith(":create")
+    await callbacks["action"](click(msg, 1))
+    extra = incoming(3)
+    await callbacks["intake"](extra)
+    assert click(extra).data.endswith(":create")
+    assert len(store.images(store.active(42)["id"])) == 2
+
+
+async def test_restart_from_voice_discards_old_text_and_postpones_creation(handlers, store, monkeypatch):
+    callbacks, _ = handlers
+    monkeypatch.setattr(bot_module, "transcribe", AsyncMock(return_value="Новый голос"))
+    first = incoming()
+    await callbacks["intake"](first)
+    voice = incoming(2)
+    voice.text = None
+    voice.voice = SimpleNamespace(file_size=200)
+    voice.caption = "Дополнение"
+    await callbacks["intake"](voice)
+    selection = click(voice, 1)
+    await callbacks["action"](selection)
+    await callbacks["intake"](voice)
+    assert store.active(42)["transcript"] == "Дополнение\nНовый голос"
+    assert not store.pending()
+    bot_module.transcribe.assert_awaited_once()
+
+
+async def test_restart_from_photo_alone_does_not_inherit_old_description(handlers, store):
+    from PIL import Image
+
+    callbacks, bot = handlers
+
+    async def download(_file, *, destination):
+        Image.new("RGB", (16, 16), "red").save(destination, "PNG")
+
+    bot.download.side_effect = download
+    await callbacks["intake"](incoming())
+    photo = incoming(2, photo=True)
+    await callbacks["image_intake"](photo)
+    await callbacks["action"](click(photo, 1))
+    row = store.active(42)
+    assert not row["transcript"] and row["target_task"] is None
+    assert len(store.images(row["id"])) == 1
+    assert click(photo).data.endswith(":more")
+    assert not store.pending()

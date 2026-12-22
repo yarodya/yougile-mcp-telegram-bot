@@ -455,6 +455,13 @@ async def test_originals_in_initial_create(settings, store, saved):
     from yougile_bot.card import insert_images, manifestation
 
     rid, api, service = arrange(settings, store, False)
+    draft = json.loads(store.get(rid)["proposal"])
+    draft["description"] = (
+        "<p><strong>Проблема</strong></p><p>Нет доступа после оплаты.</p>"
+        "<p><strong>Проявление проблемы</strong></p><p>Пересказ снимка</p>"
+        "<p><strong>Цель</strong></p><p>Получить доступ.</p>"
+    )
+    store.patch(rid, proposal=json.dumps(draft))
     urls = ["https://yougile.com/user-data/1", "https://yougile.com/user-data/2"]
     for i in range(2):
         store.add_image(rid, i, "preview")
@@ -478,6 +485,9 @@ async def test_originals_in_initial_create(settings, store, saved):
     result = await service.confirm(rid, 10001, -1, token)
     await service.confirm(rid, 10001, -1, token)
     assert len(api.creations) == 1
+    sent = api.creations[0][1]
+    assert "Пересказ снимка" not in sent
+    assert sent.index("Нет доступа после оплаты.") < sent.index(urls[0]) < sent.index("Получить доступ.")
     if saved == "ok":
         assert "в описание" in result
         api.image_comment.assert_not_awaited()

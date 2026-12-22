@@ -69,6 +69,16 @@ class Store:
                 "INSERT INTO reporting_since SELECT ? WHERE NOT EXISTS(SELECT 1 FROM reporting_since)",
                 (time.time(),),
             )
+            for name, kind in (
+                ("split_mid", "INTEGER"),
+                ("split_at", "INTEGER"),
+                ("album", "TEXT"),
+                ("expect_more", "INTEGER"),
+            ):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE requests ADD COLUMN {name} {kind}")
+            if "original_id" not in {r[1] for r in db.execute("PRAGMA table_info(images)")}:
+                db.execute("ALTER TABLE images ADD COLUMN original_id TEXT")
             if "controls_id" not in columns:
                 db.execute("ALTER TABLE requests ADD COLUMN controls_id INTEGER")
             if "card_created" not in columns:
@@ -97,12 +107,85 @@ class Store:
             ).fetchone()
             return dict(row) if row else None
 
+    @staticmethod
+    def _boundary(db, rid, mid, album):
+        """Remember the first unconfirmed addition, only after successful receipt."""
+        db.execute(
+            """UPDATE requests SET split_mid=?,split_at=length(transcript)
+            WHERE id=? AND message_id<>? AND split_mid IS NULL AND NOT coalesce(expect_more,0)
+            AND (? IS NULL OR album IS NOT ?)""",
+            (mid, rid, mid, album, album),
+        )
+        db.execute("UPDATE requests SET album=?,expect_more=0 WHERE id=?", (album, rid))
+
+    def _resolve(self, row, token, action):
+        if action not in ("combine", "restart", "cancel") or row["status"] != "awaiting_context":
+            return False
+        rid = row["id"]
+        now = time.time()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute(
+                """SELECT * FROM requests WHERE id=? AND user_id=? AND chat_id=?
+                AND status='awaiting_context' AND proposal_token=? AND split_mid IS NOT NULL""",
+                (rid, row["user_id"], row["chat_id"], token),
+            ).fetchone()
+            if not current:
+                return False
+            db.execute(
+                """UPDATE requests SET status=?,split_mid=NULL,split_at=NULL,
+                error=NULL,updated=?,proposal_token=lower(hex(randomblob(5))) WHERE id=?""",
+                ("awaiting_context" if action == "combine" else "cancelled", now, rid),
+            )
+            if action != "restart":
+                return True
+            mid = current["split_mid"]
+            new_id = uuid.uuid4().hex[:20]
+            cut = current["split_at"]
+            db.execute("UPDATE requests SET transcript=? WHERE id=?", (current["transcript"][:cut], rid))
+            db.execute(
+                """INSERT INTO requests(id,user_id,chat_id,message_id,status,transcript,
+                created,updated,proposal_token,album,controls_id)
+                VALUES(?,?,?,?,'awaiting_context',?,?,?,lower(hex(randomblob(5))),?,?)""",
+                (
+                    new_id,
+                    current["user_id"],
+                    current["chat_id"],
+                    mid,
+                    current["transcript"][cut:].strip(),
+                    now,
+                    now,
+                    current["album"],
+                    current["controls_id"],
+                ),
+            )
+            # Originals stay in their existing folders even across a crash.
+            db.execute(
+                """UPDATE images SET original_id=coalesce(original_id,request_id),request_id=?
+                WHERE request_id=? AND message_id>=?""",
+                (new_id, rid, mid),
+            )
+            return True
+
+    def finish_voice(self, rid, mid, transcript, album=None):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._boundary(db, rid, mid, album)
+            db.execute(
+                """UPDATE requests SET status='awaiting_context', transcript=?,target_task=NULL,
+                proposal=NULL,evidence=NULL,error=NULL,proposal_token=lower(hex(randomblob(5))),updated=?
+                WHERE id=? AND status IN ('receiving','receiving_context')""",
+                (transcript, time.time(), rid),
+            )
+
     def decide(self, row, token, action, limit):
         """Only the owner of the current version can commit an action."""
         rid = row["id"]
         status = row["status"]
         if status not in (*EDITABLE, "legacy") or not token:
             return False
+        if row.get("split_mid") is not None:
+            return self._resolve(row, token, action)
         proposal = row["proposal"]
         new = "queued"
         choice = None
@@ -141,12 +224,23 @@ class Store:
                 return False
             return bool(
                 db.execute(
-                    """UPDATE requests SET status=?,choice=?,updated=?,error=NULL,
+                    """UPDATE requests SET status=?,choice=?,updated=?,error=NULL,expect_more=?,
                 proposal_token=lower(hex(randomblob(5))),
                 proposal=CASE WHEN status='legacy' THEN NULL ELSE ? END,
                 target_task=CASE WHEN status='legacy' THEN NULL ELSE target_task END
                 WHERE id=? AND user_id=? AND chat_id=? AND status=? AND proposal_token=?""",
-                    (new, choice, time.time(), proposal, rid, row["user_id"], row["chat_id"], status, token),
+                    (
+                        new,
+                        choice,
+                        time.time(),
+                        action == "more",
+                        proposal,
+                        rid,
+                        row["user_id"],
+                        row["chat_id"],
+                        status,
+                        token,
+                    ),
                 ).rowcount
             )
 
@@ -191,6 +285,10 @@ class Store:
                 if not row:
                     raise ValueError("Request no longer accepts context")
                 previous_status = row["status"]
+                if status == "awaiting_context":
+                    self._boundary(
+                        db, existing_id, message.message_id, getattr(message, "media_group_id", None)
+                    )
                 if status in ("receiving_image", "receiving_context"):
                     db.execute(
                         "UPDATE requests SET status=?,updated=? WHERE id=?", (status, now, existing_id)
@@ -219,6 +317,8 @@ class Store:
                 if not inserted:
                     return None
             if status == "awaiting_context":
+                if not existing_id:
+                    self._boundary(db, rid, message.message_id, getattr(message, "media_group_id", None))
                 db.execute(
                     "UPDATE requests SET proposal=NULL,evidence=NULL,proposal_token=lower(hex(randomblob(5))) WHERE id=?",
                     (rid,),
@@ -230,7 +330,7 @@ class Store:
                 )
             return rid
 
-    def finish_image(self, rid, message_id, data, *, transcript, status, target_task=None):
+    def finish_image(self, rid, message_id, data, *, transcript, status, target_task=None, album=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             pending = db.execute(
@@ -238,7 +338,10 @@ class Store:
             ).fetchone()
             if not pending:
                 raise ValueError("Image intake is no longer active")
-            db.execute("INSERT INTO images VALUES (?,?,?)", (rid, message_id, data))
+            self._boundary(db, rid, message_id, album)
+            db.execute(
+                "INSERT INTO images(request_id,message_id,data) VALUES (?,?,?)", (rid, message_id, data)
+            )
             db.execute(
                 "UPDATE requests SET transcript=?,status=?,target_task=?,error=NULL,proposal=NULL,evidence=NULL,proposal_token=lower(hex(randomblob(5))),updated=? WHERE id=? AND status='receiving_image'",
                 (transcript, status, target_task, time.time(), rid),
@@ -292,14 +395,17 @@ class Store:
 
     def add_image(self, rid, message_id, data):
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO images VALUES (?,?,?)", (rid, message_id, data))
+            db.execute(
+                "INSERT OR IGNORE INTO images(request_id,message_id,data) VALUES (?,?,?)",
+                (rid, message_id, data),
+            )
 
     def originals(self, rid):
         with self.connect() as db:
             return [
-                self.path.parent / "images" / rid / f"{row[0]}.original"
+                self.path.parent / "images" / (row[1] or rid) / f"{row[0]}.original"
                 for row in db.execute(
-                    "SELECT message_id FROM images WHERE request_id=? ORDER BY message_id", (rid,)
+                    "SELECT message_id,original_id FROM images WHERE request_id=? ORDER BY message_id", (rid,)
                 )
             ]
 

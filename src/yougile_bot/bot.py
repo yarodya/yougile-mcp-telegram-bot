@@ -40,21 +40,28 @@ def planning_error(error, *, is_admin):
     return "Не удалось завершить проверку Inbox и правил. Ничего не записано. Проверьте /health и doctor."
 
 
-def welcome(settings, *, internal):
+def welcome(settings, *, internal, reports=False):
     audio = (
         "Можно прислать голосовое или аудиофайл — я распознаю речь."
         if settings.audio_transcription_enabled
         else "Голосовые сейчас не распознаю: пришлите текстовую расшифровку из Telegram."
     )
-    search = " Перед созданием проверю похожие задачи и предложу выбор при совпадении." if internal else ""
-    return (
-        "Соберите одну проблему в одном обращении. Присылайте текст, пересылки и снимки по частям. "
-        "Когда всё готово, нажмите «Да, создать задачу». До подтверждения ничего не записываю в YouGile."
-        + search
-        + " Верну ссылку на задачу. Для смены темы отправьте новое сообщение и выберите «Начать новое». "
-        + audio
-        + " /status — продолжить или найти ссылку. Сообщения и снимки сохраняются для обработки."
-    )
+    paragraphs = [
+        "Помогу создать задачу в YouGile. Опишите проблему и желаемый результат. "
+        "Текст, пересылки и скриншоты можно присылать по частям. " + audio,
+        "Если обращение уже открыто, выберите «Дополнить текущее» или «Начать новое». "
+        "Во втором случае прежнее обращение отменится.",
+        "Когда всё готово, нажмите «Да, создать задачу». До подтверждения ничего не записываю в YouGile.",
+    ]
+    if internal:
+        paragraphs[-1] += " Если найду похожие задачи, предложу дополнить одну из них или создать отдельную."
+    paragraphs[-1] += " После создания пришлю ссылку."
+    paragraphs.append("Сообщения и снимки сохраняются для обработки.")
+    if reports:
+        paragraphs.append(
+            "Вам доступны расходы OpenAI за сегодня. В 00:05 МСК пришлю отчёт за предыдущие сутки."
+        )
+    return "\n\n".join(paragraphs)
 
 
 def controls(row, service):
@@ -214,7 +221,10 @@ async def run(settings):
             await message.answer("Доступ не разрешён. Обратитесь к администратору.")
             return
         store.save_user(message.from_user)
-        await message.answer(welcome(settings, internal=message.from_user.id in settings.allowed_ids))
+        uid = message.from_user.id
+        await message.answer(
+            welcome(settings, internal=uid in settings.allowed_ids, reports=uid in settings.report_recipients)
+        )
 
     @router.message(Command("cost"))
     async def cost(message):

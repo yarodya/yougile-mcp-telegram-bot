@@ -493,3 +493,16 @@ async def test_context_choice_replaces_keyboard_even_if_ack_expires(handlers, in
     await callbacks["action"](cb)
     msg.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
     assert click(msg).data.endswith(":create")
+
+
+@pytest.mark.parametrize("recipient", [False, True])
+async def test_start_mentions_reports_only_for_recipients(handlers, settings, recipient):
+    callbacks, _ = handlers
+    settings.report_admin_ids = "42" if recipient else ""
+    msg = incoming()
+    await callbacks["start"](msg)
+    text = msg.answer.await_args.args[0]
+    assert "/" not in text
+    assert ("расходы OpenAI" in text) is recipient
+    assert ("00:05 МСК" in text) is recipient
+    assert "похожие задачи" not in text

@@ -5,7 +5,7 @@ import json
 import logging
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -59,7 +59,7 @@ def welcome(settings, *, internal, reports=False):
     paragraphs.append("Сообщения и снимки сохраняются для обработки.")
     if reports:
         paragraphs.append(
-            "Вам доступны расходы OpenAI за сегодня. В 00:05 МСК пришлю отчёт за предыдущие сутки."
+            "Вам доступны расходы OpenAI за вчера и сегодня. В 00:05 МСК пришлю отчёт за предыдущие сутки."
         )
     return "\n\n".join(paragraphs)
 
@@ -229,10 +229,16 @@ async def run(settings):
     @router.message(Command("cost"))
     async def cost(message):
         if message.chat.type == "private" and message.from_user.id in settings.report_recipients:
-            day = datetime.now(MSK).date()
-            text = report(store, day)
+            today = datetime.now(MSK).date()
+            yesterday = today - timedelta(days=1)
+            text = "\n\n".join(
+                (
+                    report(store, yesterday, label="Вчера"),
+                    report(store, today, label="Сегодня"),
+                )
+            )
             if len(text) > 4000:
-                await message.answer_document(attachment(text, day))
+                await message.answer_document(attachment(text, f"{yesterday}_{today}"))
             else:
                 await message.answer(text)
 

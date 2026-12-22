@@ -22,7 +22,7 @@ def money(nano):
     return f"${nano / 1_000_000_000:.6f}".rstrip("0").rstrip(".")
 
 
-def report(store, day):
+def report(store, day, *, label="YouGile"):
     start = datetime.combine(day, time.min, MSK)
     bounds = (start.timestamp(), (start + timedelta(days=1)).timestamp())
     with store.connect() as db:
@@ -63,7 +63,10 @@ def report(store, day):
     for r in created:
         cards += r["cards"]
         users[name(r)][1] += r["cards"]
-    lines = [f"📊 YouGile · {day} МСК", f"Расход по тарифам: {money(total)}"]
+    heading = f"📊 {label} · {day} МСК"
+    if day < since.date() and not rows and not created:
+        return f"{heading}\nНет данных. Учёт начался {since:%d.%m.%Y в %H:%M} МСК."
+    lines = [heading, f"Расход по тарифам: {money(total)}"]
     if since.date() == day:
         lines.append(f"Неполный день. Учёт с {since:%H:%M} МСК.")
     if unknown:

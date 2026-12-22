@@ -17,6 +17,8 @@ async def test_delivery_is_per_recipient_and_restart_safe(store, settings):
     settings.allowed_telegram_ids = "99"
     assert settings.report_recipients == {2, 10001}
     day = date(2026, 12, 21)
+    with store.connect() as db:
+        db.execute("UPDATE reporting_since SET started=0")
     bot = AsyncMock()
 
     async def send(uid, text, **kwargs):
@@ -106,3 +108,11 @@ def test_unknown_charge_and_first_day_are_explicit(store):
     text = report(store, started.date())
     assert "Учёт с 15:02" in text and "без оценки: 1" in text
     assert "На одну задачу" not in text
+
+
+def test_day_before_tracking_has_no_estimated_zero(store):
+    started = datetime(2026, 12, 22, 15, 16, tzinfo=MSK)
+    with store.connect() as db:
+        db.execute("UPDATE reporting_since SET started=?", (started.timestamp(),))
+    text = report(store, date(2026, 12, 21), label="Вчера")
+    assert "Нет данных" in text and "$0" not in text

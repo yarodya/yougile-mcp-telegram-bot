@@ -539,3 +539,51 @@ async def test_start_mentions_reports_only_for_recipients(handlers, settings, re
     assert ("расходы OpenAI" in text) is recipient
     assert ("00:05 МСК" in text) is recipient
     assert "похожие задачи" not in text
+
+
+@pytest.mark.parametrize("long_report", [False, True])
+async def test_cost_two_moscow_days_before_daily_delivery(
+    handlers, store, settings, monkeypatch, long_report
+):
+    from datetime import datetime
+
+    from yougile_bot.reports import MSK
+
+    now = datetime(2027, 1, 1, 0, 1, tzinfo=MSK)
+    midnight = now.replace(minute=0).timestamp()
+    monkeypatch.setattr(
+        bot_module,
+        "datetime",
+        type("Clock", (datetime,), {"now": staticmethod(lambda tz: now.astimezone(tz))}),
+    )
+    with store.connect() as db:
+        db.execute("UPDATE reporting_since SET started=?", (midnight - 172800,))
+        for i in range(250 if long_report else 1):
+            db.execute(
+                """INSERT INTO requests(id,user_id,chat_id,message_id,status,created,updated,card_created)
+                VALUES(?,?,?,1,'done',0,0,?)""",
+                (str(i), i, i, midnight - 1),
+            )
+        for offset, amount in [(-86401, 9), (-1, 1), (0, 2)]:
+            db.execute(
+                """INSERT INTO usage_events(request_id,at,stage,model,outcome,cost_nano)
+                VALUES('0',?,'draft','test','ok',?)""",
+                (midnight + offset, amount * 10**9),
+            )
+    settings.report_admin_ids = "42"
+    msg = incoming()
+    msg.answer_document = AsyncMock()
+    await handlers[0]["cost"](msg)
+    if long_report:
+        msg.answer.assert_not_awaited()
+        msg.answer_document.assert_awaited_once()
+        file = msg.answer_document.await_args.args[0]
+        assert file.filename == "yougile-cost-2026-12-31_2027-01-01.txt"
+        text = file.data.decode()
+    else:
+        msg.answer.assert_awaited_once()
+        text = msg.answer.await_args.args[0]
+    yesterday, today = text.split("Сегодня")
+    assert "Вчера" in yesterday and "2026-12-31" in yesterday and "Расход по тарифам: $1" in yesterday
+    assert "2027-01-01" in today and "Расход по тарифам: $2" in today
+    assert "Задач создано: 0" in today and "$9" not in text

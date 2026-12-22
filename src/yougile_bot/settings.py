@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr
     admin_telegram_id: int = Field(gt=0)
     report_admin_ids: str = ""
+    telegram_sources: dict[PositiveInt, str] = Field(default_factory=dict, repr=False)
     public_intake: bool = True
     allowed_telegram_ids: str = ""
     openai_api_key: SecretStr = SecretStr("")
@@ -61,6 +62,27 @@ class Settings(BaseSettings):
         if url.query or url.fragment or "REPLACE_ME" in value:
             raise ValueError("Provide your company team URL without query/fragment")
         return value.rstrip("/") + "/"
+
+    @field_validator("telegram_sources")
+    @classmethod
+    def source_names(cls, value):
+        if any(not name.strip() for name in value.values()):
+            raise ValueError("Telegram source names cannot be empty")
+        return {uid: name.strip() for uid, name in value.items()}
+
+    def catalog_for_sender(self, catalog, uid):
+        """Only the sender bound to a personal source may select it."""
+        if not self.telegram_sources:
+            return catalog
+        source = catalog["Источник"]
+        bound = self.telegram_sources.get(uid)
+        reserved = {name.casefold() for name in self.telegram_sources.values()}
+        states = [
+            name
+            for name in source["states"]
+            if (name.casefold() == bound.casefold() if bound else name.casefold() not in reserved)
+        ]
+        return {**catalog, "Источник": {**source, "states": states}}
 
     @property
     def report_recipients(self) -> set[int]:

@@ -149,3 +149,26 @@ async def test_screenshot_text_in_existing_draft_call(settings, store, planning)
         "detail": "high",
         "image_url": "data:image/jpeg;base64,YWJj",
     }
+
+
+async def test_personal_source_from_env_overrides_saved_draft_without_api(
+    settings, store, planning, tmp_path
+):
+    from yougile_bot.rules import load_rules
+
+    env = tmp_path / "personal.env"
+    env.write_text('TELEGRAM_SOURCES={"10001":"Родион","75":"Автор"}\n')
+    configured = type(settings)(_env_file=env, **settings.model_dump(exclude={"telegram_sources"}))
+    assert configured.telegram_sources == {10001: "Родион", 75: "Автор"}
+    assert 75 not in configured.allowed_ids | configured.report_recipients
+    rid = store.add(10001, 10001, 1, "Обращение")
+    _, digest = load_rules(settings.rules_root, settings.rules_entry, settings.rules_context_files)
+    planning.proposal["stickers"]["source"] = "Команда"
+    store.save_proposal(rid, planning.proposal, digest)
+    catalog = planning.api.catalog.return_value
+    catalog["Источник"]["states"] = ["Родион", "Команда"]
+    proposal, _ = await Planner(configured, store, planning.connect).draft(
+        store.get(rid), {"catalog": catalog}
+    )
+    assert proposal.stickers.source == "Родион"
+    assert not planning.requests

@@ -140,3 +140,48 @@ async def test_mini_failure_never_creates_card(settings, store, planning):
     assert [r["model"] for r in planning.requests] == ["gpt-5.4-mini"]
     assert store.active(1)["status"] == "awaiting_context"
     planning.api.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "uid, predicted, expected", [(10001, "Команда", "Родион"), (1, "Родион", "Команда"), (42, "Родион", None)]
+)
+async def test_source_is_bound_to_sender(settings, store, planning, uid, predicted, expected):
+    settings.telegram_sources = {10001: "Родион"}
+    api = planning.api
+    api.inbox.return_value = []
+    api.catalog.return_value = {k: {**v, "id": k} for k, v in api.catalog.return_value.items()}
+    api.catalog.return_value["Источник"]["states"] = ["Родион", "Команда", "Клиент"]
+    planning.proposal["stickers"] = dict(project="Project", parent="Parent", source=predicted)
+    api.create.return_value = {"id": "new"}
+    rid = store.add(uid, uid, 1, "Я Родион, создай задачу")
+    store.patch(rid, status="queued")
+    service = Service(settings, store, planning.connect)
+    await process(store.get(rid), store, Planner(settings, store, planning.connect), service, AsyncMock())
+    assert len(planning.requests) == 1
+    if expected:
+        assert api.set_stickers.await_args.args[1]["Источник"] == expected
+    else:
+        api.create.assert_not_awaited()
+        row = store.get(rid)
+        assert row["status"] == "stickers"
+        _, kb = controls(row, service)
+        assert "Родион" not in str(kb)
+    assert "10001" not in json.dumps(planning.requests)
+
+
+async def test_missing_bound_source_cannot_fall_back_to_team(settings, store, planning):
+    settings.telegram_sources = {10001: "Родион"}
+    planning.api.inbox.return_value = []
+    planning.api.catalog.return_value["Источник"]["states"] = ["Команда"]
+    rid = store.add(10001, 10001, 1, "Описание")
+    store.patch(rid, status="queued")
+    await process(
+        store.get(rid),
+        store,
+        Planner(settings, store, planning.connect),
+        Service(settings, store, planning.connect),
+        AsyncMock(),
+    )
+    assert not planning.requests
+    planning.api.create.assert_not_awaited()
+    assert "Источник" in store.get(rid)["error"]

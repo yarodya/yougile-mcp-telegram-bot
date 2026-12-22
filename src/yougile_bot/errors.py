@@ -3,6 +3,7 @@
 from openai import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
 
 MESSAGES = {
+    "source_unavailable": "Проверьте TELEGRAM_SOURCES и значения стикера «Источник» на доске.",
     "telegram_download_timeout": "Telegram не успел передать аудиофайл. Перешлите запись ещё раз.",
     "transcription_timeout": "OpenAI не успел распознать аудио. Перешлите запись ещё раз.",
     "audio_disabled": "Распознавание аудио отключено. Распознайте голосовое в Telegram и отправьте полученный текст.",

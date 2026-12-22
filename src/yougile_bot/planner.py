@@ -140,7 +140,7 @@ class Planner:
         internal = row["user_id"] in self.s.allowed_ids
         async with self.connect(self.s) as api:
             tasks = await api.inbox() if internal else []
-            catalog = await api.catalog(tasks)
+            catalog = self.s.catalog_for_sender(await api.catalog(tasks), row["user_id"])
             related = []
             seen = {t["id"] for t in tasks}
             for link in related_ids(tasks):
@@ -172,7 +172,11 @@ class Planner:
     async def draft(self, row, evidence):
         args = (self.s.rules_root, self.s.rules_entry, self.s.rules_context_files)
         rules, digest = load_rules(*args)
-        catalog = evidence["catalog"]
+        uid = row["user_id"]
+        catalog = self.s.catalog_for_sender(evidence["catalog"], uid)
+        sources = catalog["Источник"]["states"]
+        if not sources:
+            raise OperationError("source_unavailable")
         saved = row["proposal"] and "stickers" in json.loads(row["proposal"])
         if saved and row["choice"] == -1 and row["rules_hash"] != digest:
             raise ValueError("Rules changed while selecting stickers")
@@ -193,6 +197,12 @@ class Planner:
                 )
         if load_rules(*args)[1] != digest:
             raise ValueError("Rules changed while planning")
+        if uid in self.s.telegram_sources:
+            proposal.stickers.source = sources[0]
+        elif uid in self.s.allowed_ids and (proposal.stickers.source or "").strip().casefold() in {
+            name.casefold() for name in self.s.telegram_sources.values()
+        }:
+            proposal.stickers.source = "Команда"
         proposal.stickers.normalize(catalog)
         self.store.patch(row["id"], rules_read_hash=digest)
         return proposal, digest

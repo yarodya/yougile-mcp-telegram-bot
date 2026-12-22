@@ -136,7 +136,7 @@ class Service:
                         self.store.patch(rid, status="awaiting_context", error=None)
                         return "Карточка изменилась. Проверьте совпадения ещё раз."
                 if choice == -1:
-                    catalog = await api.catalog(current)
+                    catalog = self.s.catalog_for_sender(await api.catalog(current), user_id)
                     if catalog != evidence.get("catalog"):
                         self.store.patch(rid, status="awaiting_context")
                         return "Стикеры изменились. Уточните обращение."

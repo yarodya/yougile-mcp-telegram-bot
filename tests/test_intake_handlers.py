@@ -423,6 +423,39 @@ async def test_restart_from_voice_discards_old_text_and_postpones_creation(handl
     bot_module.transcribe.assert_awaited_once()
 
 
+@pytest.mark.parametrize("photo", [False, True])
+async def test_restart_after_voice_caption_with_leading_spaces(handlers, store, monkeypatch, photo):
+    """Граница обращения сохраняется при добавлении текста или снимка с подписью."""
+    from PIL import Image
+
+    callbacks, bot = handlers
+    monkeypatch.setattr(bot_module, "transcribe", AsyncMock(return_value="Голос"))
+
+    async def download(_file, *, destination):
+        Image.new("RGB", (16, 16), "red").save(destination, "PNG")
+
+    bot.download.side_effect = download
+    voice = incoming(1)
+    voice.text = None
+    voice.voice = SimpleNamespace(file_size=200)
+    voice.caption = "  Старое"
+    await callbacks["intake"](voice)
+    original = store.active(42)
+
+    message = incoming(2, photo=photo)
+    if photo:
+        message.caption = "Новый"
+        await callbacks["image_intake"](message)
+    else:
+        message.text = "Новый"
+        await callbacks["intake"](message)
+    await callbacks["action"](click(message, 1))
+
+    assert store.get(original["id"])["transcript"] == original["transcript"]
+    assert store.active(42)["transcript"] == "Новый"
+    assert len(store.images(store.active(42)["id"])) == int(photo)
+
+
 async def test_restart_from_photo_alone_does_not_inherit_old_description(handlers, store):
     from PIL import Image
 

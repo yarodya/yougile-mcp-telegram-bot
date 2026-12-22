@@ -292,7 +292,8 @@ async def run(settings):
         waiting = store.active(message.from_user.id)
         if waiting and waiting["status"] not in EDITABLE:
             return await prompt(message, waiting, service)
-        transcript = ((waiting["transcript"] if waiting else "") + "\n" + (message.caption or "")).strip()
+        context = waiting["transcript"] if waiting else ""
+        transcript = "\n".join(part for part in (context, (message.caption or "").strip()) if part)
         if len(transcript) > 12000:
             await message.answer("Сократите описание до 12 000 символов.")
             return
@@ -365,7 +366,7 @@ async def run(settings):
             return await prompt(message, waiting, service)
         text = (message.text or "").strip()
         context = waiting["transcript"] if waiting else ""
-        combined = (context + "\n" + text).strip()
+        combined = "\n".join(part for part in (context, text) if part)
         if len(combined) > 12000:
             await message.answer("Сократите обращение до 12 000 символов.")
             return

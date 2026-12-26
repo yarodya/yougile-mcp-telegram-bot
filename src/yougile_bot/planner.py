@@ -162,6 +162,21 @@ class Planner:
                     self.images(row["id"]),
                 )
             index = {t["id"]: t for t in tasks + related}
+            # search_tasks omits columnTitle. Only fetch missing details for the
+            # selected cards and keep the original snapshot for write checks.
+            missing = [index[m["id"]] for m in selected if not index[m["id"]].get("column_title")]
+            if missing:
+                async with self.connect(self.s) as api:
+                    for task in missing:
+                        full = await api.task(task["id"])
+                        if (
+                            full["id"] != task["id"]
+                            or full["project_id"] != self.s.yougile_project_id
+                            or full["column_id"] != task["column_id"]
+                        ):
+                            raise ValueError("Matched task moved during search")
+                        task["column_title"] = full.get("column_title")
+                        task["task_key"] = full.get("task_key") or task.get("task_key")
             matches = [{"id": t["id"], "task_key": index[t["id"]].get("task_key")} for t in selected]
         evidence = dict(
             tasks=tasks, related=related, matches=matches, internal=internal, catalog=catalog, complete=True

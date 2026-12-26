@@ -488,6 +488,8 @@ async def test_originals_in_initial_create(settings, store, saved):
     sent = api.creations[0][1]
     assert "Пересказ снимка" not in sent
     assert sent.index("Нет доступа после оплаты.") < sent.index(urls[0]) < sent.index("Получить доступ.")
+    expected = "в описание" if saved == "ok" else "в комментарий"
+    assert expected in service.user_status(store.get(rid))
     if saved == "ok":
         assert "в описание" in result
         api.image_comment.assert_not_awaited()

@@ -11,12 +11,19 @@ from yougile_bot.service import Service
 @pytest.mark.parametrize("choice", [0, -1, None])
 async def test_generation_only_after_selection(settings, store, planning, choice):
     api = planning.api
-    api.inbox.return_value[0].update(project_id="project", column_id="inbox", task_key="EX-1")
+    api.inbox.return_value[0].update(
+        project_id="project", column_id="inbox", task_key="EX-1", column_title=""
+    )
     api.inbox.return_value[0]["raw"] = {}
-    api.task.return_value = api.inbox.return_value[0]
+    api.task.return_value = {**api.inbox.return_value[0], "column_title": "Входящие"}
     planning.proposal["stickers"] = dict(project="Project", parent="Parent", source="Источник")
     api.catalog.return_value = {k: {**v, "id": k} for k, v in api.catalog.return_value.items()}
-    api.create.return_value = {"id": "new", "task_key": "EX-2"}
+    api.create.return_value = {
+        "id": "new",
+        "task_key": "EX-2",
+        "title": "Тариф <VPN> & доступ",
+        "column_title": "Inbox",
+    }
     if choice is None:
         planning.matches = []
     rid = store.add(1, 1, 2, "First")
@@ -36,21 +43,30 @@ async def test_generation_only_after_selection(settings, store, planning, choice
         assert row["status"] == "matches"
         assert len(planning.requests) == 1
         text, kb = controls(row, service)
-        assert "#EX-1" in text and "First" not in text
+        assert f'<a href="{settings.yougile_team_url}#EX-1">EX-1</a> · First · Входящие' in text
+        assert "EX-1" in kb.inline_keyboard[0][0].text
+        assert bot.send_message.await_args.kwargs["parse_mode"] == "HTML"
         assert store.decide(row, row["proposal_token"], "new" if choice == -1 else "0", 5)
         await run()
     assert store.get(rid)["status"] == "done"
     result = bot.send_message.await_args.args[1]
+    assert bot.send_message.await_args.kwargs["parse_mode"] == "HTML"
+    assert service.user_status(store.get(rid)) == result
     if choice == 0:
         assert len(planning.requests) == 1
         api.comment.assert_awaited_once()
         assert api.comment.await_args.args == ("one", "First")
         api.create.assert_not_awaited()
-        assert result == settings.yougile_team_url + "#EX-1"
+        assert "Добавил комментарий" in result
+        assert f'<a href="{settings.yougile_team_url}#EX-1">EX-1</a> · First · Входящие' in result
     else:
         assert len(planning.requests) == 2
         api.create.assert_awaited_once()
-        assert result == settings.yougile_team_url + "#EX-2"
+        assert "Создал задачу" in result
+        assert (
+            f'<a href="{settings.yougile_team_url}#EX-2">EX-2</a> · Тариф &lt;VPN&gt; &amp; доступ · Inbox'
+            in result
+        )
         req = planning.requests[-1]
         assert req["prompt_cache_options"] == {"mode": "explicit", "ttl": "30m"}
         dev, user = req["input"]

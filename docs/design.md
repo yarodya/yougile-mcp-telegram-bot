@@ -9,7 +9,9 @@ An explicit request for more context preselects append for the next message or a
 Only the owner's current button can queue work. For team users, local ranking and a bounded
 Mini query precede drafting. A match requires an explicit choice of destination. Public users
 skip internal search. A comment uses the original transcript and attachments. Only a new card
-uses Astra. Telegram returns the resulting link, with no generated preview.
+uses Astra. Telegram shows a linked task key, title and column for matches and confirmed writes.
+History and late image prompts reuse the saved snapshot. The task URL is stored separately
+for recovery if readback fails. No generated preview is sent.
 Required sticker values come from the board catalog. Missing values are selected by the owner.
 The service verifies writes via MCP and uploads originals via REST.
 

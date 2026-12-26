@@ -47,6 +47,7 @@ def task_record(raw):
         "task_key": raw.get("taskId") or "",
         "title": raw.get("title") or raw.get("name") or "",
         "description": raw.get("description") or "",
+        "column_title": raw.get("columnTitle") or "",
         "column_id": str(raw.get("columnId") or raw.get("column_id") or ""),
         "project_id": str(raw.get("projectId") or raw.get("project_id") or ""),
         "raw": raw,
